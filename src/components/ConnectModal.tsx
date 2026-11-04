@@ -388,10 +388,21 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
                 {showManualGoogleToken && (
                   <form onSubmit={handleManualGoogleConnect} className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Google OAuth 2.0 Access Token
                       </label>
+                      <a
+                        href="https://developers.google.com/oauthplayground/#step1&scopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-semibold text-[11px]"
+                      >
+                        <span>OAuth Playground</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                    <div>
                       <textarea
                         rows={2}
                         required
@@ -401,7 +412,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                         className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                        Paste an OAuth access token with Gmail scope (e.g. from Google OAuth Playground or gcloud auth print-access-token).
+                        Paste an access token starting with <code>ya29.</code> (e.g., from OAuth Playground with Gmail API v1).
                       </p>
                     </div>
                     <button

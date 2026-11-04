@@ -513,7 +513,7 @@ app.post('/api/gmail/delete', async (req: Request, res: Response) => {
   }
 
   try {
-    const oauth2Client = new google.auth.OAuth2();
+    const oauth2Client = new google.auth.OAuth2(firebaseConfig.oAuthClientId);
     oauth2Client.setCredentials({ access_token: token });
     const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
 

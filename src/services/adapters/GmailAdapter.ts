@@ -241,6 +241,22 @@ export class GmailAdapter implements EmailProviderAdapter {
   }
 
   async getAccountInfo() {
+    try {
+      const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return {
+          email: data.emailAddress || 'Google Gmail Account',
+          name: data.emailAddress ? data.emailAddress.split('@')[0] : 'Gmail User',
+          provider: 'google' as const,
+        };
+      }
+    } catch {
+      // Fallback
+    }
+
     return {
       email: 'Google Gmail Account',
       name: 'Gmail User',

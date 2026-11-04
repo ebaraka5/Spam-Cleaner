@@ -208,6 +208,7 @@ export default function App() {
 
       if (!isAccountActuallyConnected) {
         showToast('Account Required', `Please connect your ${targetProvider.toUpperCase()} account to scan emails.`, 'info');
+        setIsConnectModalOpen(true);
         return null;
       }
 
