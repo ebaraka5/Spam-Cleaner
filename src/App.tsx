@@ -28,7 +28,7 @@ import { GmailAdapter } from './services/adapters/GmailAdapter.ts';
 import { MicrosoftGraphAdapter } from './services/adapters/MicrosoftGraphAdapter.ts';
 import { YahooImapAdapter } from './services/adapters/YahooImapAdapter.ts';
 import { DemoAdapter } from './services/adapters/DemoAdapter.ts';
-import { initAuth, logout as googleLogout, getStoredToken, setStoredToken, getStoredEmail } from './services/firebaseAuth.ts';
+import { initAuth, logout as googleLogout, getStoredToken, setStoredToken, getStoredEmail, setStoredEmail } from './services/firebaseAuth.ts';
 import { triggerPurgeConfetti } from './utils/confetti.ts';
 
 import { Header } from './components/Header.tsx';
@@ -200,7 +200,11 @@ export default function App() {
       const isAccountActuallyConnected =
         targetProvider === 'demo'
           ? true
-          : !!targetToken || targetAccount?.isConnected;
+          : targetProvider === 'google'
+            ? !!(targetToken || targetAccount?.isConnected || storedGoogleToken)
+            : targetProvider === 'yahoo'
+              ? !!(targetAccount?.imapConfig?.pass || targetAccount?.isConnected)
+              : !!(targetToken || targetAccount?.isConnected);
 
       if (!isAccountActuallyConnected) {
         showToast('Account Required', `Please connect your ${targetProvider.toUpperCase()} account to scan emails.`, 'info');
@@ -298,32 +302,9 @@ export default function App() {
         const msg = error.message || 'Could not fetch batch';
         showToast('Scan Failed', msg, 'error');
 
-        // If authorization expired or credentials revoked, mark account as needing connection
-        if (
-          msg.includes('expired') ||
-          msg.includes('401') ||
-          msg.includes('revoked') ||
-          msg.includes('invalid authentication credentials')
-        ) {
-          if (targetProvider === 'google') {
-            setStoredToken(null);
-          }
-          setAccounts((prev) => ({
-            ...prev,
-            [targetProvider]: {
-              ...prev[targetProvider],
-              isConnected: false,
-              accessToken: undefined,
-            },
-          }));
-          accountsRef.current[targetProvider] = {
-            ...accountsRef.current[targetProvider],
-            isConnected: false,
-            accessToken: undefined,
-          };
-          hasAutoScannedRef.current[targetProvider] = false;
-        }
-
+        // Do NOT destroy stored tokens or mark isConnected: false on scan failure.
+        // Doing so previously caused a destructive loop where any transient error wiped the connection
+        // and triggered "Account Required" toasts. The user remains connected so they can retry or disconnect manually.
         autoScanRef.current = false;
         setIsAutoScanning(false);
         return null;
@@ -619,6 +600,10 @@ export default function App() {
 
   // Connect callbacks
   const handleConnectGoogle = (token: string, user: { email: string; name?: string }) => {
+    setStoredToken(token);
+    if (user.email) {
+      setStoredEmail(user.email);
+    }
     try {
       sessionStorage.setItem('ec_active_provider', 'google');
       localStorage.setItem('ec_active_provider', 'google');

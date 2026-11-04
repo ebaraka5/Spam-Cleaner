@@ -3,12 +3,23 @@ import { google } from 'googleapis';
 import { Client as GraphClient } from '@microsoft/microsoft-graph-client';
 import { ImapFlow } from 'imapflow';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { extractDomain, categorizeDomain } from './src/utils/domainParser.ts';
 import type { DomainGroup, BatchScanResult } from './src/types/provider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+let firebaseConfig: { oAuthClientId?: string; projectId?: string } = {};
+try {
+  const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(configPath)) {
+    firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  }
+} catch {
+  // ignore
+}
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -373,7 +384,7 @@ app.post('/api/gmail/scan', async (req: Request, res: Response) => {
   const batchLimit = 500;
 
   try {
-    const oauth2Client = new google.auth.OAuth2();
+    const oauth2Client = new google.auth.OAuth2(firebaseConfig.oAuthClientId);
     oauth2Client.setCredentials({ access_token: token });
 
     const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
@@ -476,11 +487,12 @@ app.post('/api/gmail/scan', async (req: Request, res: Response) => {
 
     res.json(result);
   } catch (err: unknown) {
-    const error = err as { code?: number; message?: string; status?: number };
-    console.error('Gmail scan error:', error.message);
-    const code = error.code || error.status;
+    const error = err as { code?: number; message?: string; status?: number; response?: { data?: any } };
+    const errDetail = error.response?.data?.error?.message || error.message || 'Failed to scan Gmail inbox';
+    console.error('Gmail scan error:', errDetail, error.response?.data);
+    const code = error.code || error.status || error.response?.data?.error?.code;
     const statusCode = code === 401 || code === 403 ? code : 500;
-    res.status(statusCode).json({ error: error.message || 'Failed to scan Gmail inbox' });
+    res.status(statusCode).json({ error: errDetail });
   }
 });
 

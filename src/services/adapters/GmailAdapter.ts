@@ -28,6 +28,7 @@ export class GmailAdapter implements EmailProviderAdapter {
 
   async scanBatch(cursor?: string, queryFilter: string = 'in:inbox'): Promise<BatchScanResult> {
     // 1. First try backend proxy (avoids browser CORS issues and uses googleapis)
+    let proxyError: string | null = null;
     try {
       const proxyRes = await fetch('/api/gmail/scan', {
         method: 'POST',
@@ -42,23 +43,11 @@ export class GmailAdapter implements EmailProviderAdapter {
         return await proxyRes.json();
       }
 
-      // If server returned a structured error response
+      // Capture structured proxy error
       const errData = await proxyRes.json().catch(() => ({}));
-      const errMsg = errData.error || errData.message;
-      if (proxyRes.status === 401 || (errMsg && (errMsg.includes('invalid authentication credentials') || errMsg.includes('invalid_grant')))) {
-        throw new Error('Google token expired or revoked. Please disconnect and reconnect your Google account.');
-      }
-      if (proxyRes.status === 403 || (errMsg && (errMsg.includes('insufficient') || errMsg.includes('permission') || errMsg.includes('not enabled')))) {
-        throw new Error(errMsg || 'Gmail permission denied. Please ensure Gmail Modify scope is granted.');
-      }
-      if (errMsg) {
-        throw new Error(errMsg);
-      }
+      proxyError = errData.error || errData.message;
     } catch (proxyErr: any) {
-      // If it's an auth or API error that was explicitly thrown above, re-throw it
-      if (proxyErr.message && !proxyErr.message.includes('Failed to fetch') && !proxyErr.message.includes('NetworkError')) {
-        throw proxyErr;
-      }
+      proxyError = proxyErr.message || 'Backend proxy request failed';
     }
 
     // 2. Direct browser fetch fallback
@@ -69,21 +58,18 @@ export class GmailAdapter implements EmailProviderAdapter {
       listUrl.searchParams.set('pageToken', cursor);
     }
 
-    let listRes = await fetchWithRetry(listUrl.toString(), {
+    const listRes = await fetchWithRetry(listUrl.toString(), {
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
       },
     });
 
     if (!listRes || !listRes.ok) {
+      const directErrData = listRes ? await listRes.json().catch(() => ({})) : {};
+      const directErrMsg = directErrData?.error?.message;
       const status = listRes ? listRes.status : 'Network error';
-      if (listRes?.status === 401) {
-        throw new Error('Google token expired or revoked. Please disconnect and reconnect your Google account.');
-      }
-      if (listRes?.status === 403) {
-        throw new Error('Gmail permission denied. Please ensure the Gmail Modify scope is granted.');
-      }
-      throw new Error(`Gmail API messages list failed: ${status}`);
+      const bestError = directErrMsg || proxyError || `Gmail API messages list failed: ${status}`;
+      throw new Error(bestError);
     }
 
     const listData = await listRes.json();

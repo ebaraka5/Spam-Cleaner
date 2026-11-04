@@ -1,0 +1,292 @@
+# 🧹 Email Cleaner
+
+> A multi-provider inbox decluttering engine that scans emails in 500-batch increments, aggregates messages by sender domain, protects critical senders, and executes bulk purges with a single click.
+
+[![Node.js Version](https://img.shields.io/badge/Node.js-%3E%3D20.18.0-brightgreen.svg)](https://nodejs.org/)
+[![React](https://img.shields.io/badge/React-19.0-61DAFB.svg?logo=react&logoColor=white)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-8.x-646CFF.svg?logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+[![Express](https://img.shields.io/badge/Express-4.x-000000.svg?logo=express&logoColor=white)](https://expressjs.com/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+---
+
+## 📋 Table of Contents
+
+- [Overview](#overview)
+- [Key Features](#key-features)
+- [Supported Providers](#supported-providers)
+  - [1. Google Gmail](#1-google-gmail)
+  - [2. Microsoft Outlook / 365](#2-microsoft-outlook--365)
+  - [3. Yahoo Mail](#3-yahoo-mail)
+  - [4. Sample Demo Sandbox](#4-sample-demo-sandbox)
+- [Architecture & Tech Stack](#architecture--tech-stack)
+- [Getting Started](#getting-started)
+  - [Prerequisites](#prerequisites)
+  - [Installation](#installation)
+  - [Running Locally](#running-locally)
+- [Production Deployment](#production-deployment)
+  - [Deploy to Render (Recommended)](#deploy-to-render-recommended)
+  - [Deploy to Railway / Fly.io](#deploy-to-railway--flyio)
+  - [Docker Deployment](#docker-deployment)
+- [Configuration & Environment Variables](#configuration--environment-variables)
+- [Security & Privacy Discipline](#security--privacy-discipline)
+- [Project Structure](#project-structure)
+- [Scripts Reference](#scripts-reference)
+- [License](#license)
+
+---
+
+## 🌟 Overview
+
+Most email accounts accumulate tens of thousands of marketing emails, newsletters, notification pings, and promotional blasts. Traditional email clients force users to hunt and delete one page at a time.
+
+**Email Cleaner** flips the paradigm:
+1. It fetches inbox metadata in **controlled 500-email batches** (adhering to provider API rate limits).
+2. It aggregates messages by **sender domain** (e.g. `substack.com`, `promotions.walmart.com`, `linkedin.com`).
+3. It displays sender counts, estimated reclaimed disk space, and sample message subjects.
+4. Users can shield sensitive domains (like bank statements and receipts) and purge thousands of unwanted emails into the Trash in seconds.
+
+---
+
+## ⚡ Key Features
+
+- **Incremental 500-Batch Engine**: Fetches messages in 500-increment windows using cursor-based pagination. Avoids hitting Google/Microsoft/Yahoo API limits.
+- **Auto-Scan Mode**: Automatically chains through subsequent 500-email batches with built-in breathing delays until the entire inbox folder is mapped.
+- **Domain Aggregation**: Organizes cluttered messages by sender root domain, identifying the biggest culprits consuming your inbox quota.
+- **Safe Sender & Sensitive Domain Shield**:
+  - Automatically identifies financial services (`alerts.chase.com`, `service.paypal.com`) and critical receipts (`receipts.apple.com`, `stripe.com`).
+  - Users can toggle domain protection with one click, shielding critical senders from accidental deletion.
+- **Dual Purge Modes**:
+  - **Move to Trash (Recommended)**: Safely soft-deletes emails into the provider's Trash folder (retaining 30-day recovery).
+  - **Permanent Purge**: Completely deletes target emails, skipping the Trash folder to immediately free cloud quota.
+- **Live Scanned Previews**: Inspect raw message subjects, sender addresses, timestamps, and snippets from the latest analyzed batch.
+- **Folder Scope Selector (Gmail)**: Target specific inbox scopes:
+  - All Inbox Tabs (Primary + Promotions + Social + Updates)
+  - Primary Inbox Only
+  - Promotions Tab Only
+  - Social Tab Only
+  - Updates Tab Only
+  - All Mail (including archived messages)
+- **Instant Demo Sandbox**: Includes a built-in 2,500-email simulation sandbox. Test domain sorting, protection, filtering, and purging with zero setup or credentials required.
+- **Responsive UI with Dark Mode**: Built with Tailwind CSS v4, smooth animations, Lucide icons, and celebratory purge confetti.
+
+---
+
+## 🔌 Supported Providers
+
+### 1. Google Gmail
+- **Authentication**: Firebase Authentication with `GoogleAuthProvider` or direct OAuth 2.0 access token.
+- **Permissions**: `https://www.googleapis.com/auth/gmail.modify` (permits listing messages, reading metadata headers, moving to Trash, and batch deletion).
+- **Dual Routing**: Direct client-side fetch with automatic fallback to server-side Node.js proxy (`/api/gmail/scan` and `/api/gmail/delete`) to eliminate browser cross-origin CORS limitations.
+
+### 2. Microsoft Outlook / 365
+- **Authentication**: Microsoft Graph API OAuth 2.0 access token.
+- **Fast 30-Second Token**: Generate an access token instantly via [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) (`Mail.ReadWrite` permission).
+- **Batch Processing**: Deletes/moves emails using Microsoft Graph's `$batch` endpoint (20 requests per call) or the backend proxy (`/api/graph/delete`).
+
+### 3. Yahoo Mail
+- **Protocol**: Secure IMAP over SSL (Port 993) powered by `imapflow`.
+- **Authentication**: Yahoo Email + **16-Character App Password** (generated under Yahoo Account Security).
+- **Execution**: Handled via the Express backend server (`/api/imap/scan` and `/api/imap/delete`).
+
+### 4. Sample Demo Sandbox
+- **Zero Configuration**: Ready out-of-the-box.
+- **Realistic Dataset**: 2,500 simulated emails across 22 domains (marketing, newsletters, receipts, banking, and social notifications) with weighted distributions and size estimates.
+
+---
+
+## 🏗️ Architecture & Tech Stack
+
+```
+Email Cleaner
+├── Frontend (React 19 SPA)
+│   ├── Vite 8 + Tailwind CSS v4
+│   ├── Lucide Icons + Canvas Confetti
+│   └── Provider Adapters (GmailAdapter, MicrosoftGraphAdapter, YahooImapAdapter, DemoAdapter)
+└── Backend (Node.js Express Server)
+    ├── Googleapis (Gmail REST API v1)
+    ├── @microsoft/microsoft-graph-client
+    └── ImapFlow (RFC 3501 IMAP Client)
+```
+
+- **Frontend**: React 19, TypeScript, Tailwind CSS v4, Vite.
+- **Backend**: Express 4, Node.js 20+, `googleapis`, `@microsoft/microsoft-graph-client`, `imapflow`.
+- **Authentication**: Firebase Auth (v13 client SDK) + OAuth 2.0 Bearer tokens.
+- **Dev Tooling**: `tsx` for TypeScript execution without pre-compilation; `esbuild` for bundling the production server.
+
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+
+- **Node.js**: `v20.18.0` or higher (LTS recommended)
+- **npm**: `v10.x` or higher
+
+### Installation
+
+1. **Clone the repository**:
+   ```bash
+   git clone https://github.com/ebaraka5/Spam-Cleaner.git
+   cd Spam-Cleaner
+   ```
+
+2. **Install dependencies**:
+   ```bash
+   npm install
+   ```
+
+### Running Locally
+
+Start the development server with live reload:
+```bash
+npm run dev
+```
+
+The application will be accessible at:
+```
+http://localhost:3000
+```
+
+---
+
+## 🌐 Production Deployment
+
+Because **Yahoo Mail (IMAP)** requires a persistent Node.js TCP socket, deploy this application to a full-stack platform like **Render**, **Railway**, or **Fly.io** rather than a static-only CDN host.
+
+### Deploy to Render (Recommended)
+
+1. Sign in to [Render](https://render.com) and click **New > Web Service**.
+2. Connect your GitHub repository (`Spam-Cleaner`).
+3. Configure the service settings:
+   - **Environment**: `Node`
+   - **Branch**: `main`
+   - **Build Command**:
+     ```bash
+     npm install && npm run build
+     ```
+   - **Start Command**:
+     ```bash
+     npm start
+     ```
+4. Click **Deploy Web Service**.
+
+> **Note for Firebase Google Sign-In**:
+> Once Render provisions your URL (e.g. `https://your-service.onrender.com`), add this domain to your Firebase Authorized Domains:
+> 1. Open the [Firebase Console](https://console.firebase.google.com/).
+> 2. Navigate to **Authentication > Settings > Authorized domains**.
+> 3. Click **Add domain** and enter `your-service.onrender.com`.
+
+---
+
+### Deploy to Railway / Fly.io
+
+1. **Build Step**: `npm run build` (builds the Vite client to `/dist` and bundles `server.ts` to `server.js`).
+2. **Start Step**: `npm start` (runs `node server.js` which serves both static assets and API proxy endpoints on the assigned `$PORT`).
+
+---
+
+### Docker Deployment
+
+You can containerize the app using the following multi-stage `Dockerfile`:
+
+```dockerfile
+FROM node:20-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+RUN npm run build
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+COPY package*.json ./
+RUN npm install --omit=dev
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/server.js ./server.js
+
+EXPOSE 3000
+CMD ["node", "server.js"]
+```
+
+---
+
+## ⚙️ Configuration & Environment Variables
+
+Create a `.env` file in the project root if needed (refer to `.env.example`):
+
+```bash
+PORT=3000
+NODE_ENV=development
+```
+
+Firebase credentials are pre-configured in `firebase-applet-config.json` for client-side authentication.
+
+---
+
+## 🔒 Security & Privacy Discipline
+
+- **No Remote Storage of Email Bodies**: Email Cleaner never stores, caches, or databases the body content of your emails. Only metadata (sender addresses, message IDs, dates, and subject headers) is processed in-memory for grouping.
+- **Explicit Confirmation Safeguard**: No emails are deleted without explicit user review. A modal displays the total count of targeted emails, affected sender domains, and alerts if sensitive domains are selected.
+- **Reversible Trashing**: Soft-deletion moves emails into the provider's standard Trash folder where they remain recoverable for 30 days.
+- **Domain Shielding**: Financial and sensitive receipt domains (`chase.com`, `paypal.com`, `apple.com`, `stripe.com`) are auto-shielded by default.
+
+---
+
+## 📁 Project Structure
+
+```
+├── .env.example                     # Sample environment variable template
+├── firebase-applet-config.json      # Firebase Auth configuration
+├── index.html                       # HTML entry point with SEO metadata
+├── metadata.json                    # App metadata and capabilities
+├── package.json                     # Dependencies, engines, and scripts
+├── server.ts                        # Full-stack Express server (Gmail, Graph, IMAP proxies)
+├── src/
+│   ├── App.tsx                      # Primary application component & state machine
+│   ├── main.tsx                     # React 19 DOM mounting entry point
+│   ├── index.css                    # Tailwind CSS v4 directives & global styles
+│   ├── components/
+│   │   ├── ConfirmationModal.tsx    # Bulk purge review and safety confirmation
+│   │   ├── ConnectModal.tsx         # Multi-provider authentication dialog
+│   │   ├── DomainDetailsModal.tsx   # Sender inspect modal with sample subjects
+│   │   ├── DomainTable.tsx          # Interactive table with search, filter, and sorting
+│   │   ├── Header.tsx               # Top navigation, status indicator, and tabs
+│   │   └── ScanProgressHeader.tsx   # 500-batch controls, auto-scan, metrics, and previews
+│   ├── services/
+│   │   ├── firebaseAuth.ts          # Firebase Google Auth popup and redirect flows
+│   │   └── adapters/
+│   │       ├── DemoAdapter.ts       # In-memory 2,500-message sandbox adapter
+│   │       ├── GmailAdapter.ts      # Gmail REST API v1 adapter with proxy fallback
+│   │       ├── MicrosoftGraphAdapter.ts # Microsoft Graph API adapter
+│   │       └── YahooImapAdapter.ts  # Yahoo IMAP TCP socket adapter
+│   ├── types/
+│   │   └── provider.ts              # TypeScript interfaces for domains, accounts, and batches
+│   └── utils/
+│       ├── confetti.ts              # Canvas confetti animations on purge completion
+│       └── domainParser.ts          # RFC 5322 header parser & domain categorizer
+├── tsconfig.json                    # TypeScript compiler configuration
+└── vite.config.ts                   # Vite bundler and Tailwind configuration
+```
+
+---
+
+## 📜 Scripts Reference
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Starts full-stack development server on port 3000 using `tsx` |
+| `npm run build` | Builds Vite frontend into `dist/` and compiles `server.ts` into `server.js` |
+| `npm run start` | Runs the production bundled server with `node server.js` |
+| `npm run lint` | Runs TypeScript type checking with `tsc --noEmit` |
+| `npm run clean` | Cleans previous build artifacts (`dist` and `server.js`) |
+
+---
+
+## 📄 License
+
+This project is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for details.

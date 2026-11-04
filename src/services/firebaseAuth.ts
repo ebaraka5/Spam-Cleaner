@@ -16,20 +16,35 @@ export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/gmail.modify');
+provider.addScope('https://www.googleapis.com/auth/gmail.readonly');
 provider.setCustomParameters({ prompt: 'consent select_account', access_type: 'offline' });
 
 const TOKEN_KEY = 'ec_google_access_token';
 const EMAIL_KEY = 'ec_google_user_email';
 
+let cachedAccessToken: string | null = null;
+try {
+  cachedAccessToken = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+} catch {
+  // ignore
+}
+
 export const getStoredToken = (): string | null => {
+  if (cachedAccessToken) return cachedAccessToken;
   try {
-    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    const token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    if (token) {
+      cachedAccessToken = token;
+      return token;
+    }
   } catch {
-    return null;
+    // ignore
   }
+  return null;
 };
 
 export const setStoredToken = (token: string | null) => {
+  cachedAccessToken = token;
   try {
     if (token) {
       localStorage.setItem(TOKEN_KEY, token);
@@ -67,7 +82,6 @@ export const setStoredEmail = (email: string | null) => {
 
 let isSigningIn = false;
 let isCheckingRedirect = true;
-let cachedAccessToken: string | null = getStoredToken();
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
@@ -118,15 +132,12 @@ export const initAuth = (
       if (token) {
         cachedAccessToken = token;
         if (onAuthSuccess) onAuthSuccess(user, token);
-      } else if (!isSigningIn) {
-        // User exists in Firebase but no OAuth token is available yet in local storage
-        if (onAuthFailure) onAuthFailure();
       }
     } else {
-      // Do not wipe cachedAccessToken or stored tokens here.
-      // onAuthStateChanged fires with null on initial boot before IndexedDB resolves.
-      // Only explicit logout() should clear stored credentials.
-      if (onAuthFailure) onAuthFailure();
+      const token = cachedAccessToken || getStoredToken();
+      if (!token && onAuthFailure) {
+        onAuthFailure();
+      }
     }
   });
 };
