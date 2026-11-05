@@ -439,7 +439,10 @@ export default function App() {
     if (domainsToPurge.length === 0) return;
 
     try {
-      const adapter = getAdapterFor(currentProvider);
+      const currentToken = currentProvider === 'google'
+        ? (accountsRef.current.google.accessToken || getStoredToken())
+        : accountsRef.current[currentProvider].accessToken;
+      const adapter = getAdapterFor(currentProvider, currentToken || undefined);
       const allMessageIds = domainsToPurge.flatMap((d) => d.group.messageIds);
       const domainNames = new Set(domainsToPurge.map((d) => d.domain));
 

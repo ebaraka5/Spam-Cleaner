@@ -254,12 +254,31 @@ function generateClientDemoInbox(totalCount: number = 2500): DemoEmail[] {
 let clientDemoStore: DemoEmail[] = generateClientDemoInbox(2500);
 
 export class DemoAdapter implements EmailProviderAdapter {
-  async scanBatch(cursor?: string, _queryFilter?: string): Promise<BatchScanResult> {
+  async scanBatch(cursor?: string, queryFilter?: string): Promise<BatchScanResult> {
     // Client-side execution (guaranteed to work on Netlify, localhost, anywhere without a backend)
+    let filteredStore = clientDemoStore;
+    if (queryFilter) {
+      if (queryFilter.includes('category:promotions')) {
+        filteredStore = clientDemoStore.filter((m) => categorizeDomain(m.domain).category === 'promotions');
+      } else if (queryFilter.includes('category:social')) {
+        filteredStore = clientDemoStore.filter((m) => categorizeDomain(m.domain).category === 'social');
+      } else if (queryFilter.includes('category:updates')) {
+        filteredStore = clientDemoStore.filter((m) => {
+          const cat = categorizeDomain(m.domain).category;
+          return cat === 'notifications' || cat === 'receipts' || cat === 'finance';
+        });
+      } else if (queryFilter.includes('category:primary')) {
+        filteredStore = clientDemoStore.filter((m) => {
+          const cat = categorizeDomain(m.domain).category;
+          return cat === 'other' || cat === 'newsletters';
+        });
+      }
+    }
+
     const startIndex = cursor ? parseInt(cursor, 10) || 0 : 0;
     const batchSize = 500;
-    const endIndex = Math.min(startIndex + batchSize, clientDemoStore.length);
-    const currentBatch = clientDemoStore.slice(startIndex, endIndex);
+    const endIndex = Math.min(startIndex + batchSize, filteredStore.length);
+    const currentBatch = filteredStore.slice(startIndex, endIndex);
 
     const domains: Record<string, DomainGroup> = {};
     const recentPreviews = currentBatch.slice(0, 10).map((m) => ({
@@ -303,7 +322,7 @@ export class DemoAdapter implements EmailProviderAdapter {
       }
     }
 
-    const nextCursor = endIndex < clientDemoStore.length ? String(endIndex) : null;
+    const nextCursor = endIndex < filteredStore.length ? String(endIndex) : null;
     const batchNumber = Math.floor(startIndex / batchSize) + 1;
 
     return {

@@ -22,7 +22,8 @@ try {
 }
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+// Environment constraint: Dev server must run on port 3000 (nginx reverse-proxy runs on 8080)
+const PORT = 3000;
 
 app.use(express.json({ limit: '10mb' }));
 
