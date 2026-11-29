@@ -231,7 +231,7 @@ NODE_ENV=development
 
 The server listens on `$PORT` (set automatically by Render, Railway and Fly.io) and falls back to `3000`.
 
-> **Note:** Email Cleaner needs its Node.js server for IMAP and the API fallbacks, so it can't be deployed as a static site (e.g. plain Netlify or GitHub Pages).
+> **Static hosting (Netlify):** `netlify.toml` builds and serves the front end. Gmail, Outlook and the demo work fully there, because the browser talks to Google and Microsoft directly. **Yahoo/IMAP needs the Node.js server** (browsers can't open IMAP connections), so for IMAP support deploy the full app to a Node host such as Render; on a static host the app shows a clear message instead.
 
 Firebase credentials are pre-configured in `firebase-applet-config.json` for client-side authentication.
 

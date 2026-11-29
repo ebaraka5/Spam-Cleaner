@@ -1,0 +1,18 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Netlify serves the static front end only. Gmail, Outlook and the demo work fully
+# (the browser calls Google/Microsoft directly). Yahoo/IMAP needs the Node server
+# (server.ts), so deploy it to a Node host such as Render for IMAP support.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
