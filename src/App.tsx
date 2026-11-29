@@ -187,7 +187,7 @@ export default function App() {
 
   // An expired or rejected credential: drop it and ask the user to reconnect, instead of
   // failing every request from now on.
-  const handleAuthExpired = useCallback((provider: ProviderType, failedToken?: string) => {
+  const handleAuthExpired = useCallback((provider: ProviderType, failedToken?: string, reason?: string) => {
     if (provider === 'demo') return;
     // The user may have reconnected while the failing request was in flight.
     const currentToken = accountsRef.current[provider].accessToken;
@@ -206,7 +206,9 @@ export default function App() {
       provider === 'yahoo' ? 'Sign-in Failed' : 'Session Expired',
       provider === 'yahoo'
         ? 'Your email or App Password was rejected. Please connect again.'
-        : 'Your sign-in has expired. Please connect your account again to continue.',
+        : provider === 'microsoft' && reason
+          ? reason
+          : 'Your sign-in has expired. Please connect your account again to continue.',
       'error'
     );
     if (currentProviderRef.current === provider) setIsConnectModalOpen(true);
@@ -390,7 +392,7 @@ export default function App() {
         autoScanRef.current = false;
         setIsAutoScanning(false);
         if (error.status === 401) {
-          handleAuthExpired(targetProvider, targetToken || undefined);
+          handleAuthExpired(targetProvider, targetToken || undefined, error.message);
           return null;
         }
         const msg = error.message || 'Could not fetch batch';

@@ -17,6 +17,8 @@ import type { ProviderType } from '../types/provider.ts';
 import { googleSignIn, googleSignInRedirect, setStoredToken } from '../services/firebaseAuth.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { ALLOWED_IMAP_HOSTS, DEFAULT_IMAP_HOST, IMAP_PORT } from '../shared/imapHosts.ts';
+import { graphVerifyToken, normalizeGraphToken } from '../shared/graphApi.ts';
+import { MS_MOCK_TOKEN } from '../services/adapters/MicrosoftGraphAdapter.ts';
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -142,14 +144,36 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     onClose();
   };
 
-  const handleMicrosoftConnect = (e: React.FormEvent) => {
+  const handleMicrosoftConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!msToken.trim()) {
-      setError('Please provide a valid Microsoft Graph Access Token.');
+    const token = normalizeGraphToken(msToken);
+    if (!token) {
+      setError('Please paste your Microsoft Graph access token.');
       return;
     }
-    onConnectMicrosoft(msToken.trim(), msEmail.trim() || 'Outlook User');
-    onClose();
+    if (token === MS_MOCK_TOKEN) {
+      onConnectMicrosoft(token, msEmail.trim() || 'Outlook User');
+      onClose();
+      return;
+    }
+
+    // Check the token with Microsoft first, so a bad paste gets a specific explanation
+    // here instead of a generic failure after the dialog closes.
+    setLoading(true);
+    setError(null);
+    try {
+      const { email } = await graphVerifyToken(token);
+      onConnectMicrosoft(token, email);
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof TypeError
+          ? "Couldn't reach Microsoft. Check your internet connection (or a browser extension blocking graph.microsoft.com) and try again."
+          : (err as Error).message || 'Microsoft rejected this token.'
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleYahooConnect = (e: React.FormEvent) => {
@@ -456,14 +480,21 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-sky-900 dark:text-sky-200">
                   <li>Click <strong>Open Graph Explorer</strong> above and sign in with your Outlook / Microsoft account (top right).</li>
-                  <li>Click the <strong>Access token</strong> tab under the query bar.</li>
-                  <li>Copy the token and paste it into the box below.</li>
+                  <li>
+                    Click <strong>Modify permissions</strong> (under the query bar), find <strong>Mail.ReadWrite</strong> and click{' '}
+                    <strong>Consent</strong>. Without this the token can't read or clean your mail.
+                  </li>
+                  <li>Open the <strong>Access token</strong> tab, copy the whole token and paste it below.</li>
                 </ol>
+                <p className="text-[11px] text-sky-900 dark:text-sky-200">
+                  This is <strong>not your Microsoft password</strong>. Tokens expire after about an hour; get a fresh one if
+                  you're told it expired.
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Account Email (Optional)
+                  Account Email (Optional, filled in automatically)
                 </label>
                 <input
                   type="email"
@@ -481,7 +512,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                 <textarea
                   rows={3}
                   required
-                  placeholder="eyJ0eXAiOiJKV1QiLC..."
+                  placeholder="Paste the token from Graph Explorer (starts with eyJ... or EwB...)"
                   value={msToken}
                   onChange={(e) => setMsToken(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -504,9 +535,10 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium text-sm transition shadow-sm cursor-pointer"
+                disabled={loading}
+                className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium text-sm transition shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-wait"
               >
-                Connect Microsoft Inbox
+                {loading ? 'Checking token with Microsoft...' : 'Connect Microsoft Inbox'}
               </button>
             </form>
           )}

@@ -1,5 +1,5 @@
 import type { BatchScanResult, DeleteResult } from '../types/provider.ts';
-import { aggregateMessages, fetchWithRetry, readApiError, sleep, type RawMessage } from './aggregate.ts';
+import { aggregateMessages, fetchWithRetry, sleep, ApiError, type RawMessage } from './aggregate.ts';
 
 /**
  * Microsoft Graph calls shared by the browser adapter and the server proxy.
@@ -7,6 +7,80 @@ import { aggregateMessages, fetchWithRetry, readApiError, sleep, type RawMessage
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 // PR_MESSAGE_SIZE: Graph has no size property on messages, so read the MAPI one.
 const SIZE_PROP = 'Integer 0x0E08';
+
+/**
+ * Cleans up what people typically paste: a "Bearer " prefix, quotes, the whole
+ * "Authorization: Bearer ..." header, or line breaks from wrapped text.
+ */
+export function normalizeGraphToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^authorization\s*:\s*/i, '')
+    .replace(/^bearer\s+/i, '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/\s+/g, '');
+}
+
+/**
+ * Quick shape check before calling Microsoft. Work/school tokens are JWTs
+ * ("eyJ..." with two dots); personal-account tokens are long opaque strings
+ * (usually starting "EwA"/"EwB"). Anything short is almost certainly a password.
+ */
+export function looksLikeGraphToken(token: string): boolean {
+  if (token.length < 100) return false;
+  if (token.startsWith('eyJ')) return token.split('.').length === 3;
+  return /^[A-Za-z0-9\-_.~+/=!*%]+$/.test(token);
+}
+
+/** Turns Graph's error responses into something a person can act on. */
+export function describeGraphError(status: number, code?: string, message?: string): string {
+  const text = `${code || ''} ${message || ''}`;
+  if (/not well formed|CompactToken parsing|IDX14100|IDX12741|IDX14102|80049217|malformed/i.test(text)) {
+    return "That isn't a valid Microsoft access token. Paste the token from Graph Explorer's \"Access token\" tab (not your Microsoft password), and copy all of it.";
+  }
+  if (/lifetime validation|expired|80049228|TokenExpired/i.test(text)) {
+    return 'This access token has expired (they only last about an hour). Get a fresh one from Graph Explorer and paste it again.';
+  }
+  if (/invalid audience|audience/i.test(text)) {
+    return 'This token is for a different Microsoft service. Copy the token from Graph Explorer\'s "Access token" tab, which is for Microsoft Graph.';
+  }
+  if (/MailboxNotEnabledForRESTAPI|MailboxNotSupported|ResourceNotFound.*mailbox/i.test(text)) {
+    return "This Microsoft account doesn't have an Outlook mailbox that Microsoft Graph can reach (for example an on-premises Exchange mailbox).";
+  }
+  if (status === 403 || /ErrorAccessDenied|Access is denied|insufficient privileges|Authorization_RequestDenied/i.test(text)) {
+    return 'The token is missing mail permission. In Graph Explorer, open "Modify permissions", consent to Mail.ReadWrite, then copy a new token from the "Access token" tab.';
+  }
+  if (status === 401) {
+    return 'Microsoft rejected this token. Get a fresh one from Graph Explorer\'s "Access token" tab and paste it again.';
+  }
+  return message || `Microsoft Graph request failed (${status})`;
+}
+
+async function graphError(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => ({}) as Record<string, any>);
+  return new ApiError(describeGraphError(res.status, body?.error?.code, body?.error?.message), res.status);
+}
+
+/**
+ * Checks a token before connecting: that Microsoft accepts it and that it can read
+ * the mailbox. Returns the account's address.
+ */
+export async function graphVerifyToken(token: string): Promise<{ email: string }> {
+  if (!looksLikeGraphToken(token)) {
+    throw new ApiError(describeGraphError(401, 'IDX14100'), 401);
+  }
+  const auth = { headers: { Authorization: `Bearer ${token}` } };
+
+  const me = await fetchWithRetry(`${GRAPH}/me?$select=mail,userPrincipalName`, auth);
+  if (!me.ok) throw await graphError(me);
+  const profile = await me.json();
+
+  // Reading the inbox proves the token has mail permission, not just sign-in.
+  const inbox = await fetchWithRetry(`${GRAPH}/me/mailFolders/inbox?$select=id`, auth);
+  if (!inbox.ok) throw await graphError(inbox);
+
+  return { email: profile.mail || profile.userPrincipalName || 'Outlook User' };
+}
 
 /** Gmail-style scope strings are shared across providers; anything not limited to the inbox means "all folders". */
 export const isAllMailScope = (query?: string) => !!query && !query.includes('in:inbox');
@@ -46,7 +120,7 @@ export async function graphScan(token: string, cursor: string | undefined, query
   }
 
   const res = await fetchWithRetry(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw await readApiError(res, `Microsoft Graph request failed (${res.status})`);
+  if (!res.ok) throw await graphError(res);
   const data = await res.json();
   const value: any[] = data.value || [];
 
@@ -110,7 +184,7 @@ export async function graphDelete(token: string, messageIds: string[], permanent
         body: JSON.stringify({ requests }),
       });
       if (!res.ok) {
-        const err = await readApiError(res, `Microsoft batch request failed (${res.status})`);
+        const err = await graphError(res);
         if (res.status === 401) throw err;
         lastError = err.message;
         break;
@@ -130,7 +204,7 @@ export async function graphDelete(token: string, messageIds: string[], permanent
           retryAfter = Math.max(retryAfter, Number(r.headers?.['Retry-After']) || 1);
         } else {
           failedIds.push(id);
-          lastError = r.body?.error?.message || `Request failed (${r.status})`;
+          lastError = describeGraphError(r.status, r.body?.error?.code, r.body?.error?.message);
         }
       }
       pending = retry;
