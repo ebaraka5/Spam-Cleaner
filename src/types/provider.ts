@@ -18,13 +18,25 @@ export interface BatchScanResult {
   domains: Record<string, DomainGroup>;
   nextCursor: string | null; // pageToken (Gmail), @odata.nextLink (Graph), or UID cursor (Yahoo)
   totalScanned: number;
+  /** Messages listed but whose details could not be fetched (e.g. after repeated rate limiting). */
+  skipped?: number;
   batchNumber?: number;
   recentPreviews?: MessagePreview[];
 }
 
+export interface DeleteResult {
+  /** True only when every requested message was deleted. */
+  success: boolean;
+  /** Number of messages actually deleted / trashed. */
+  count: number;
+  /** Message IDs that could not be deleted (they stay in the mailbox). */
+  failedIds?: string[];
+  error?: string;
+}
+
 export interface EmailProviderAdapter {
   scanBatch(cursor?: string, queryFilter?: string): Promise<BatchScanResult>;
-  deleteBatch(messageIds: string[], permanent?: boolean): Promise<{ success: boolean; count: number }>;
+  deleteBatch(messageIds: string[], permanent?: boolean): Promise<DeleteResult>;
   getAccountInfo?(): Promise<{ email: string; name?: string; provider: ProviderType }>;
 }
 

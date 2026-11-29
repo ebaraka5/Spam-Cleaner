@@ -1,4 +1,4 @@
-import type { EmailProviderAdapter, BatchScanResult, DomainGroup } from '../../types/provider.ts';
+import type { EmailProviderAdapter, BatchScanResult, DomainGroup, DeleteResult } from '../../types/provider.ts';
 import { extractDomain, categorizeDomain } from '../../utils/domainParser.ts';
 
 interface DemoEmail {
@@ -8,6 +8,8 @@ interface DemoEmail {
   date: string;
   domain: string;
   sizeKb: number;
+  /** Stable position in the inbox, used as the paging cursor so deletions don't shift batches. */
+  seq: number;
 }
 
 const DEMO_DOMAINS_SEED: Array<{
@@ -226,8 +228,22 @@ function generateClientDemoInbox(totalCount: number = 2500): DemoEmail[] {
 
   const totalWeight = DEMO_DOMAINS_SEED.reduce((acc, cur) => acc + cur.frequencyWeight, 0);
 
-  DEMO_DOMAINS_SEED.forEach((seed) => {
-    const countForSeed = Math.round((seed.frequencyWeight / totalWeight) * totalCount);
+  // Largest-remainder rounding so the per-domain counts add up to exactly totalCount.
+  const exact = DEMO_DOMAINS_SEED.map((seed) => (seed.frequencyWeight / totalWeight) * totalCount);
+  const counts = exact.map(Math.floor);
+  let shortfall = totalCount - counts.reduce((a, b) => a + b, 0);
+  exact
+    .map((value, index) => ({ index, remainder: value - Math.floor(value) }))
+    .sort((a, b) => b.remainder - a.remainder)
+    .forEach(({ index }) => {
+      if (shortfall > 0) {
+        counts[index]++;
+        shortfall--;
+      }
+    });
+
+  DEMO_DOMAINS_SEED.forEach((seed, seedIndex) => {
+    const countForSeed = counts[seedIndex];
     for (let i = 0; i < countForSeed; i++) {
       const prefix = seed.emailPrefixes[i % seed.emailPrefixes.length];
       const subject = seed.sampleSubjects[i % seed.sampleSubjects.length];
@@ -243,11 +259,14 @@ function generateClientDemoInbox(totalCount: number = 2500): DemoEmail[] {
         date: emailDate,
         domain: seed.domain,
         sizeKb,
+        seq: 0,
       });
     }
   });
 
-  return emails.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return emails
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+    .map((email, index) => ({ ...email, seq: index }));
 }
 
 // Global in-memory demo inbox on client
@@ -255,7 +274,7 @@ let clientDemoStore: DemoEmail[] = generateClientDemoInbox(2500);
 
 export class DemoAdapter implements EmailProviderAdapter {
   async scanBatch(cursor?: string, queryFilter?: string): Promise<BatchScanResult> {
-    // Client-side execution (guaranteed to work on Netlify, localhost, anywhere without a backend)
+    // Runs entirely in the browser: each visitor gets their own private sample inbox.
     let filteredStore = clientDemoStore;
     if (queryFilter) {
       if (queryFilter.includes('category:promotions')) {
@@ -275,10 +294,13 @@ export class DemoAdapter implements EmailProviderAdapter {
       }
     }
 
-    const startIndex = cursor ? parseInt(cursor, 10) || 0 : 0;
+    // The cursor is the seq of the last email already scanned, so deleting earlier
+    // emails between batches never causes later ones to be skipped.
+    const lastSeq = cursor !== undefined && cursor !== '' ? Number(cursor) : -1;
+    const startIndex = filteredStore.findIndex((m) => m.seq > lastSeq);
     const batchSize = 500;
-    const endIndex = Math.min(startIndex + batchSize, filteredStore.length);
-    const currentBatch = filteredStore.slice(startIndex, endIndex);
+    const currentBatch = startIndex === -1 ? [] : filteredStore.slice(startIndex, startIndex + batchSize);
+    const endIndex = startIndex === -1 ? filteredStore.length : startIndex + currentBatch.length;
 
     const domains: Record<string, DomainGroup> = {};
     const recentPreviews = currentBatch.slice(0, 10).map((m) => ({
@@ -322,8 +344,9 @@ export class DemoAdapter implements EmailProviderAdapter {
       }
     }
 
-    const nextCursor = endIndex < filteredStore.length ? String(endIndex) : null;
-    const batchNumber = Math.floor(startIndex / batchSize) + 1;
+    const nextCursor =
+      endIndex < filteredStore.length && currentBatch.length > 0 ? String(currentBatch[currentBatch.length - 1].seq) : null;
+    const batchNumber = Math.floor(Math.max(0, startIndex) / batchSize) + 1;
 
     return {
       domains,
@@ -334,7 +357,7 @@ export class DemoAdapter implements EmailProviderAdapter {
     };
   }
 
-  async deleteBatch(messageIds: string[], _permanent: boolean = false): Promise<{ success: boolean; count: number }> {
+  async deleteBatch(messageIds: string[], _permanent: boolean = false): Promise<DeleteResult> {
     const idSet = new Set(messageIds);
     const beforeCount = clientDemoStore.length;
     clientDemoStore = clientDemoStore.filter((msg) => !idSet.has(msg.id));

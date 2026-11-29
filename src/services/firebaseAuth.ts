@@ -15,16 +15,22 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/gmail.modify');
-provider.addScope('https://www.googleapis.com/auth/gmail.readonly');
+// Full mailbox access is the only Gmail scope that allows permanent deletion
+// (messages.batchDelete). It also covers reading metadata and moving to Trash.
+provider.addScope('https://mail.google.com/');
 provider.setCustomParameters({ prompt: 'consent select_account', access_type: 'offline' });
 
 const TOKEN_KEY = 'ec_google_access_token';
 const EMAIL_KEY = 'ec_google_user_email';
 
+// The access token is kept in sessionStorage only: it survives a page refresh in
+// this tab but is not left behind in long-lived storage. Remove copies that older
+// versions of the app saved to localStorage.
 let cachedAccessToken: string | null = null;
 try {
-  cachedAccessToken = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(EMAIL_KEY);
+  cachedAccessToken = sessionStorage.getItem(TOKEN_KEY);
 } catch {
   // ignore
 }
@@ -32,7 +38,7 @@ try {
 export const getStoredToken = (): string | null => {
   if (cachedAccessToken) return cachedAccessToken;
   try {
-    const token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    const token = sessionStorage.getItem(TOKEN_KEY);
     if (token) {
       cachedAccessToken = token;
       return token;
@@ -47,10 +53,8 @@ export const setStoredToken = (token: string | null) => {
   cachedAccessToken = token;
   try {
     if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
       sessionStorage.setItem(TOKEN_KEY, token);
     } else {
-      localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
     }
   } catch {
@@ -60,7 +64,7 @@ export const setStoredToken = (token: string | null) => {
 
 export const getStoredEmail = (): string | null => {
   try {
-    return localStorage.getItem(EMAIL_KEY) || sessionStorage.getItem(EMAIL_KEY);
+    return sessionStorage.getItem(EMAIL_KEY);
   } catch {
     return null;
   }
@@ -69,10 +73,8 @@ export const getStoredEmail = (): string | null => {
 export const setStoredEmail = (email: string | null) => {
   try {
     if (email) {
-      localStorage.setItem(EMAIL_KEY, email);
       sessionStorage.setItem(EMAIL_KEY, email);
     } else {
-      localStorage.removeItem(EMAIL_KEY);
       sessionStorage.removeItem(EMAIL_KEY);
     }
   } catch {

@@ -1,10 +1,31 @@
-import type { EmailProviderAdapter, BatchScanResult } from '../../types/provider.ts';
+import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
 
 export interface ImapCredentials {
   user: string;
   pass: string;
   host?: string;
   port?: number;
+}
+
+const BACKEND_REQUIRED =
+  'IMAP needs the Email Cleaner Node.js server (browsers cannot open IMAP connections). Make sure the full server is deployed, not just the static front end.';
+
+async function post<T>(path: string, body: unknown, fallbackError: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(BACKEND_REQUIRED);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) throw new Error(BACKEND_REQUIRED);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || fallbackError);
+  return data as T;
 }
 
 export class YahooImapAdapter implements EmailProviderAdapter {
@@ -15,53 +36,16 @@ export class YahooImapAdapter implements EmailProviderAdapter {
   }
 
   async scanBatch(cursor?: string, _queryFilter?: string): Promise<BatchScanResult> {
-    try {
-      const res = await fetch('/api/imap/scan', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...this.creds,
-          cursor,
-        }),
-      });
-
-      // If static host returns HTML or 404
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        throw new Error(
-          'Yahoo Mail IMAP requires a Node.js backend server for secure TCP socket communication. If deployed on Netlify static hosting, please run the full-stack server (server.ts) on a Node.js host or use Google Gmail / Microsoft / Demo mode in the static client.'
-        );
-      }
-
-      return await res.json();
-    } catch (err: unknown) {
-      const error = err as { message?: string };
-      if (error.message && error.message.includes('Node.js backend')) {
-        throw error;
-      }
-      throw new Error(error.message || 'Yahoo IMAP scan failed. Please verify your email and 16-character App Password.');
-    }
+    return post<BatchScanResult>(
+      '/api/imap/scan',
+      { ...this.creds, cursor },
+      'IMAP scan failed. Please verify your email address and App Password.'
+    );
   }
 
-  async deleteBatch(messageIds: string[], _permanent: boolean = false): Promise<{ success: boolean; count: number }> {
-    const res = await fetch('/api/imap/delete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ...this.creds,
-        messageIds,
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error('Yahoo IMAP delete failed. Please check backend connection.');
-    }
-
-    return res.json();
+  async deleteBatch(messageIds: string[], permanent: boolean = false): Promise<DeleteResult> {
+    if (!messageIds || messageIds.length === 0) return { success: true, count: 0 };
+    return post<DeleteResult>('/api/imap/delete', { ...this.creds, messageIds, permanent }, 'IMAP delete failed.');
   }
 
   async getAccountInfo() {

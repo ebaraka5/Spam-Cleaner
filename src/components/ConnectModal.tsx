@@ -16,6 +16,7 @@ import {
 import type { ProviderType } from '../types/provider.ts';
 import { googleSignIn, googleSignInRedirect, setStoredToken } from '../services/firebaseAuth.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { ALLOWED_IMAP_HOSTS, DEFAULT_IMAP_HOST, IMAP_PORT } from '../shared/imapHosts.ts';
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -51,8 +52,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   // Yahoo state
   const [yahooUser, setYahooUser] = useState('');
   const [yahooPass, setYahooPass] = useState('');
-  const [customHost, setCustomHost] = useState('imap.mail.yahoo.com');
-  const [customPort, setCustomPort] = useState('993');
+  const [customHost, setCustomHost] = useState(DEFAULT_IMAP_HOST);
   const [showAdvancedImap, setShowAdvancedImap] = useState(false);
 
   useEffect(() => {
@@ -151,8 +151,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     onConnectYahoo({
       user: yahooUser.trim(),
       pass: yahooPass.trim(),
-      host: customHost.trim() || 'imap.mail.yahoo.com',
-      port: parseInt(customPort, 10) || 993,
+      host: customHost,
+      port: IMAP_PORT,
     });
     onClose();
   };
@@ -393,7 +393,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                         Google OAuth 2.0 Access Token
                       </label>
                       <a
-                        href="https://developers.google.com/oauthplayground/#step1&scopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify"
+                        href="https://developers.google.com/oauthplayground/#step1&scopes=https%3A%2F%2Fmail.google.com%2F"
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-semibold text-[11px]"
@@ -560,25 +560,21 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               </div>
 
               {showAdvancedImap && (
-                <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
-                  <div className="col-span-2">
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">IMAP Host</label>
-                    <input
-                      type="text"
-                      value={customHost}
-                      onChange={(e) => setCustomHost(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Port</label>
-                    <input
-                      type="text"
-                      value={customPort}
-                      onChange={(e) => setCustomPort(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                    />
-                  </div>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                  <label htmlFor="imap-host" className="block text-slate-600 dark:text-slate-400">IMAP Provider</label>
+                  <select
+                    id="imap-host"
+                    value={customHost}
+                    onChange={(e) => setCustomHost(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    {ALLOWED_IMAP_HOSTS.map((h) => (
+                      <option key={h.host} value={h.host}>
+                        {h.label} ({h.host})
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-slate-500 dark:text-slate-400">Secure IMAP (TLS, port {IMAP_PORT}). Most providers require an app password.</p>
                 </div>
               )}
 

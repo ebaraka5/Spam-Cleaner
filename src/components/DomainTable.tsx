@@ -16,6 +16,13 @@ import {
   AlertCircle
 } from 'lucide-react';
 import type { DomainGroup } from '../types/provider.ts';
+import { isDomainProtected } from '../utils/protection.ts';
+
+const formatSize = (kb?: number) => {
+  if (!kb) return 'N/A';
+  const mb = kb / 1024;
+  return mb >= 0.1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+};
 
 interface DomainTableProps {
   domains: Record<string, DomainGroup>;
@@ -51,7 +58,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
     return Object.entries(domains).map(([domain, group]) => ({
       domain,
       group,
-      isProtected: protectedDomains.has(domain),
+      isProtected: isDomainProtected(domain, protectedDomains),
     }));
   }, [domains, protectedDomains]);
 
@@ -244,7 +251,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto divide-y divide-slate-100 dark:divide-slate-800">
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {filteredDomains.map(({ domain, group, isProtected }) => {
             const isSelected = selectedDomainNames.has(domain);
             const percentage = totalScanned > 0 ? Math.round((group.count / totalScanned) * 100) : 0;
@@ -252,12 +259,12 @@ export const DomainTable: React.FC<DomainTableProps> = ({
             return (
               <div
                 key={domain}
-                className={`flex items-center justify-between px-4 py-3 text-xs transition group hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                className={`flex items-center justify-between gap-2 px-3 sm:px-4 py-3 text-xs transition group hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
                   isSelected ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : ''
                 }`}
               >
                 {/* Left: Checkbox + Domain Info */}
-                <div className="flex items-center gap-3 min-w-[240px] flex-1">
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                   <button
                     type="button"
                     disabled={isProtected}
@@ -271,23 +278,23 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                     )}
                   </button>
 
-                  <div className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-[11px] flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
+                  <div className="hidden sm:flex w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-[11px] items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
                     {domain.slice(0, 1).toUpperCase()}
                   </div>
 
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="font-semibold text-slate-900 dark:text-white font-mono truncate">
                         {domain}
                       </span>
                       {isProtected && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold border border-emerald-200 dark:border-emerald-800">
-                          <ShieldCheck className="w-3 h-3" /> Protected
+                        <span title="Protected" className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold border border-emerald-200 dark:border-emerald-800">
+                          <ShieldCheck className="w-3 h-3" /> <span className="hidden sm:inline">Protected</span>
                         </span>
                       )}
                       {group.isSafeSender && !isProtected && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 text-[10px] font-semibold">
-                          <ShieldAlert className="w-3 h-3" /> Important
+                        <span title="Important sender" className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 text-[10px] font-semibold">
+                          <ShieldAlert className="w-3 h-3" /> <span className="hidden sm:inline">Important</span>
                         </span>
                       )}
                     </div>
@@ -306,19 +313,19 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                   </span>
                   <div className="w-24 text-right">
                     <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
-                      {group.estimatedSizeKb ? `~${Math.round(group.estimatedSizeKb / 1024 * 10) / 10} MB` : 'N/A'}
+                      {formatSize(group.estimatedSizeKb)}
                     </span>
                   </div>
                 </div>
 
                 {/* Count & % of batch */}
-                <div className="flex items-center gap-3 shrink-0 px-2 min-w-[130px] justify-end">
+                <div className="flex items-center gap-3 shrink-0 sm:px-2 sm:min-w-[110px] justify-end">
                   <div className="text-right">
                     <span className="font-bold text-slate-900 dark:text-white text-xs">
                       {group.count.toLocaleString()}
                     </span>
-                    <span className="text-slate-400 ml-1 text-[11px]">emails</span>
-                    <div className="w-16 h-1 bg-slate-100 dark:bg-slate-800 rounded-full mt-1 ml-auto overflow-hidden">
+                    <span className="hidden sm:inline text-slate-400 ml-1 text-[11px]">emails</span>
+                    <div className="hidden sm:block w-16 h-1 bg-slate-100 dark:bg-slate-800 rounded-full mt-1 ml-auto overflow-hidden">
                       <div
                         className="h-full bg-indigo-500 rounded-full"
                         style={{ width: `${Math.min(100, Math.max(5, percentage))}%` }}
@@ -328,7 +335,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                 </div>
 
                 {/* Right: Actions */}
-                <div className="flex items-center gap-1.5 shrink-0 ml-3">
+                <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0 sm:ml-3">
                   <button
                     type="button"
                     title="View sample emails"

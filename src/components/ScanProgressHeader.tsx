@@ -45,6 +45,26 @@ interface ScanProgressHeaderProps {
   recentPreviews: MessagePreview[];
 }
 
+const GMAIL_SCOPES = [
+  { value: 'in:inbox', label: 'All Inbox Tabs (Primary + Promo + Social + Updates)' },
+  { value: 'in:inbox category:primary', label: 'Primary Inbox Only (Personal & Direct)' },
+  { value: 'in:inbox category:promotions', label: 'Promotions Tab Only (Deals & Marketing)' },
+  { value: 'in:inbox category:social', label: 'Social Tab Only (LinkedIn, Twitter, etc.)' },
+  { value: 'in:inbox category:updates', label: 'Updates Tab Only (Receipts & Notifications)' },
+  { value: '-in:chats -in:trash -in:spam', label: 'All Mail (Including Archived)' },
+];
+
+/** Scopes each provider can actually honour. Inbox tabs are a Gmail concept. */
+const SCOPES_BY_PROVIDER: Record<ProviderType, Array<{ value: string; label: string }>> = {
+  google: GMAIL_SCOPES,
+  demo: GMAIL_SCOPES,
+  microsoft: [
+    { value: 'in:inbox', label: 'Inbox' },
+    { value: '-in:chats -in:trash -in:spam', label: 'All Folders (excluding Deleted Items & Junk)' },
+  ],
+  yahoo: [{ value: 'in:inbox', label: 'Inbox' }],
+};
+
 export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   provider,
   accountEmail,
@@ -68,6 +88,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   onQueryFilterChange,
   recentPreviews,
 }) => {
+  const scopeOptions = SCOPES_BY_PROVIDER[provider];
   const [showPreviews, setShowPreviews] = useState(false);
 
   return (
@@ -283,20 +304,23 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
               <Filter className="w-3.5 h-3.5 text-indigo-400" />
               Scan Scope:
             </span>
-            <select
-              value={queryFilter}
-              onChange={(e) => onQueryFilterChange(e.target.value)}
-              disabled={isScanning}
-              aria-label="Gmail Scan Scope"
-              className="bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
-            >
-              <option value="in:inbox">All Inbox Tabs (Primary + Promo + Social + Updates)</option>
-              <option value="in:inbox category:primary">Primary Inbox Only (Personal & Direct)</option>
-              <option value="in:inbox category:promotions">Promotions Tab Only (Deals & Marketing)</option>
-              <option value="in:inbox category:social">Social Tab Only (LinkedIn, Twitter, etc.)</option>
-              <option value="in:inbox category:updates">Updates Tab Only (Receipts & Notifications)</option>
-              <option value="-in:chats -in:trash -in:spam">All Mail (Including Archived)</option>
-            </select>
+            {scopeOptions.length > 1 ? (
+              <select
+                value={scopeOptions.some((o) => o.value === queryFilter) ? queryFilter : 'in:inbox'}
+                onChange={(e) => onQueryFilterChange(e.target.value)}
+                disabled={isScanning}
+                aria-label="Scan scope"
+                className="max-w-full bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
+              >
+                {scopeOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-white font-medium">{scopeOptions[0].label}</span>
+            )}
           </div>
 
           {recentPreviews && recentPreviews.length > 0 && (

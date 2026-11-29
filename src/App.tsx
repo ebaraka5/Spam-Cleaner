@@ -30,6 +30,7 @@ import { YahooImapAdapter } from './services/adapters/YahooImapAdapter.ts';
 import { DemoAdapter } from './services/adapters/DemoAdapter.ts';
 import { initAuth, logout as googleLogout, getStoredToken, setStoredToken, getStoredEmail, setStoredEmail } from './services/firebaseAuth.ts';
 import { triggerPurgeConfetti } from './utils/confetti.ts';
+import { isDomainProtected, findProtectingRule, loadProtectedDomains, saveProtectedDomains } from './utils/protection.ts';
 
 import { Header } from './components/Header.tsx';
 import { ScanProgressHeader } from './components/ScanProgressHeader.tsx';
@@ -57,7 +58,7 @@ const DEFAULT_PROVIDER_STATE: ProviderState = {
   totalCleaned: 0,
   reclaimedStorageMb: 0,
   hasMore: true,
-  protectedDomains: new Set(['chase.com', 'service.paypal.com', 'receipts.apple.com']),
+  protectedDomains: new Set(),
 };
 
 const getInitialProvider = (): ProviderType => {
@@ -102,10 +103,10 @@ export default function App() {
 
   // Independent state per provider
   const [states, setStates] = useState<Record<ProviderType, ProviderState>>({
-    google: { ...DEFAULT_PROVIDER_STATE, protectedDomains: new Set() },
-    microsoft: { ...DEFAULT_PROVIDER_STATE, protectedDomains: new Set() },
-    yahoo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: new Set() },
-    demo: { ...DEFAULT_PROVIDER_STATE },
+    google: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('google') },
+    microsoft: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('microsoft') },
+    yahoo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('yahoo') },
+    demo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('demo') },
   });
 
   const [selectedDomainNames, setSelectedDomainNames] = useState<Set<string>>(new Set());
@@ -244,6 +245,14 @@ export default function App() {
         const filterToUse = filterOverride !== undefined ? filterOverride : queryFilterRef.current;
         const result = await adapter.scanBatch(cursorToUse || undefined, filterToUse);
 
+        if (result.skipped && result.skipped > 0) {
+          showToast(
+            'Some Emails Skipped',
+            `${result.skipped} message(s) in this batch could not be read (the provider was rate limiting). Counts may be slightly low; re-scan to include them.`,
+            'info'
+          );
+        }
+
         // Store previews
         if (result.recentPreviews && result.recentPreviews.length > 0) {
           setRecentPreviews((prev) => ({
@@ -283,7 +292,7 @@ export default function App() {
             cursor: result.nextCursor,
             totalScanned: current.totalScanned + result.totalScanned,
             batchNumber: current.batchNumber + 1,
-            hasMore: result.nextCursor !== null && result.totalScanned > 0,
+            hasMore: result.nextCursor !== null,
           };
 
           statesRef.current = {
@@ -397,9 +406,16 @@ export default function App() {
 
     let nextCur: string | null = statesRef.current[currentProvider].cursor;
     const currentToken = currentProvider === 'google' ? (accountsRef.current.google.accessToken || getStoredToken()) : accountsRef.current[currentProvider].accessToken;
+    let finished = false;
+    let failed = false;
     while (autoScanRef.current) {
       const res = await scanBatch(nextCur, queryFilterRef.current, currentProvider, currentToken || undefined);
-      if (!res || !res.nextCursor || res.totalScanned === 0) {
+      if (!res) {
+        failed = true;
+        break;
+      }
+      if (!res.nextCursor) {
+        finished = true;
         break;
       }
       nextCur = res.nextCursor;
@@ -409,7 +425,11 @@ export default function App() {
 
     autoScanRef.current = false;
     setIsAutoScanning(false);
-    showToast('Auto-Scan Completed', 'All available batches have been aggregated.', 'info');
+    if (finished) {
+      showToast('Auto-Scan Completed', 'All available batches have been aggregated.', 'info');
+    } else if (!failed) {
+      showToast('Auto-Scan Paused', 'You can resume scanning at any time.', 'info');
+    }
   };
 
   // Reset analysis
@@ -438,61 +458,96 @@ export default function App() {
   const executePurge = async (permanent: boolean) => {
     if (domainsToPurge.length === 0) return;
 
+    // Last line of defence: never send protected domains to the provider.
+    const protectedRules = statesRef.current[currentProvider].protectedDomains;
+    const targets = domainsToPurge.filter((d) => !isDomainProtected(d.domain, protectedRules));
+    if (targets.length === 0) return;
+
     try {
       const currentToken = currentProvider === 'google'
         ? (accountsRef.current.google.accessToken || getStoredToken())
         : accountsRef.current[currentProvider].accessToken;
       const adapter = getAdapterFor(currentProvider, currentToken || undefined);
-      const allMessageIds = domainsToPurge.flatMap((d) => d.group.messageIds);
-      const domainNames = new Set(domainsToPurge.map((d) => d.domain));
+      const allMessageIds = targets.flatMap((d) => d.group.messageIds);
 
       const result = await adapter.deleteBatch(allMessageIds, permanent);
+      const failed = new Set(result.failedIds || []);
 
+      // Work out, per domain, what was really removed so the stats stay honest on partial failure.
+      let reclaimedKb = 0;
+      let cleanedDomains = 0;
+      const updates: Record<string, DomainGroup | null> = {};
+      for (const { domain, group } of targets) {
+        const remainingIds = group.messageIds.filter((id) => failed.has(id));
+        const removed = group.messageIds.length - remainingIds.length;
+        if (removed === 0) continue;
+        const sizePerMessage = (group.estimatedSizeKb || 0) / Math.max(1, group.messageIds.length);
+        reclaimedKb += sizePerMessage * removed;
+        if (remainingIds.length === 0) {
+          updates[domain] = null;
+          cleanedDomains++;
+        } else {
+          updates[domain] = {
+            ...group,
+            count: remainingIds.length,
+            messageIds: remainingIds,
+            estimatedSizeKb: group.estimatedSizeKb !== undefined ? Math.round(sizePerMessage * remainingIds.length) : undefined,
+          };
+        }
+      }
+      const reclaimedMb = reclaimedKb / 1024;
+
+      setStates((prev) => {
+        const current = prev[currentProvider];
+        const nextDomains = { ...current.domains };
+        for (const [name, updated] of Object.entries(updates)) {
+          if (updated) nextDomains[name] = updated;
+          else delete nextDomains[name];
+        }
+
+        const nextState: ProviderState = {
+          ...current,
+          domains: nextDomains,
+          totalCleaned: current.totalCleaned + result.count,
+          reclaimedStorageMb: current.reclaimedStorageMb + reclaimedMb,
+        };
+
+        statesRef.current = {
+          ...statesRef.current,
+          [currentProvider]: nextState,
+        };
+
+        return {
+          ...prev,
+          [currentProvider]: nextState,
+        };
+      });
+
+      // Clear selection for domains that are fully cleaned
+      setSelectedDomainNames((prev) => {
+        const next = new Set(prev);
+        for (const [name, updated] of Object.entries(updates)) {
+          if (!updated) next.delete(name);
+        }
+        return next;
+      });
+
+      const sizeText = reclaimedMb > 0 ? ` Freed ~${reclaimedMb.toFixed(1)} MB.` : '';
       if (result.success) {
-        // Calculate reclaimed size
-        const reclaimedKb = domainsToPurge.reduce((acc, d) => acc + (d.group.estimatedSizeKb || 25), 0);
-        const reclaimedMb = reclaimedKb / 1024;
-
-        setStates((prev) => {
-          const current = prev[currentProvider];
-          const nextDomains = { ...current.domains };
-          for (const name of domainNames) {
-            delete nextDomains[name];
-          }
-
-          const nextState: ProviderState = {
-            ...current,
-            domains: nextDomains,
-            totalCleaned: current.totalCleaned + result.count,
-            reclaimedStorageMb: current.reclaimedStorageMb + reclaimedMb,
-          };
-
-          statesRef.current = {
-            ...statesRef.current,
-            [currentProvider]: nextState,
-          };
-
-          return {
-            ...prev,
-            [currentProvider]: nextState,
-          };
-        });
-
-        // Clear selection
-        setSelectedDomainNames((prev) => {
-          const next = new Set(prev);
-          for (const name of domainNames) {
-            next.delete(name);
-          }
-          return next;
-        });
-
         triggerPurgeConfetti();
         showToast(
-          `Purged ${result.count.toLocaleString()} Emails!`,
-          `Successfully cleaned ${domainsToPurge.length} domain(s). Freed ~${reclaimedMb.toFixed(1)} MB storage.`,
+          `${permanent ? 'Deleted' : 'Trashed'} ${result.count.toLocaleString()} Emails`,
+          `Cleaned ${cleanedDomains} domain(s).${sizeText}`,
           'success'
         );
+      } else if (result.count > 0) {
+        showToast(
+          'Partially Completed',
+          `${result.count.toLocaleString()} removed, ${failed.size.toLocaleString()} failed and are still in your mailbox. ${result.error || ''}`.trim(),
+          'error'
+        );
+      } else {
+        throw new Error(result.error || 'No emails were deleted');
       }
     } catch (err: unknown) {
       const error = err as { message?: string };
@@ -503,6 +558,7 @@ export default function App() {
 
   // Single Domain delete trigger
   const handleDeleteSingleDomain = (domain: string, group: DomainGroup) => {
+    if (isDomainProtected(domain, activeState.protectedDomains)) return;
     setDomainsToPurge([{ domain, group }]);
     setIsConfirmModalOpen(true);
   };
@@ -511,7 +567,7 @@ export default function App() {
   const handleTriggerBulkDelete = () => {
     const list: Array<{ domain: string; group: DomainGroup }> = [];
     for (const d of selectedDomainNames) {
-      if (activeState.domains[d] && !activeState.protectedDomains.has(d)) {
+      if (activeState.domains[d] && !isDomainProtected(d, activeState.protectedDomains)) {
         list.push({ domain: d, group: activeState.domains[d] });
       }
     }
@@ -520,45 +576,40 @@ export default function App() {
     setIsConfirmModalOpen(true);
   };
 
-  // Toggle domain protection
+  // Toggle domain protection (a rule covers the domain and all of its subdomains)
   const handleToggleProtect = (domain: string) => {
-    setStates((prev) => {
-      const current = prev[currentProvider];
-      const nextProtected = new Set(current.protectedDomains);
-      if (nextProtected.has(domain)) {
-        nextProtected.delete(domain);
-        showToast('Domain Unprotected', `${domain} can now be selected for purge.`, 'info');
-      } else {
-        nextProtected.add(domain);
-        // Also remove from selection if it was selected
-        setSelectedDomainNames((s) => {
-          const sNext = new Set(s);
-          sNext.delete(domain);
-          return sNext;
-        });
-        showToast('Domain Shielded', `${domain} is protected from accidental deletion.`, 'info');
-      }
+    const current = statesRef.current[currentProvider];
+    const nextProtected = new Set(current.protectedDomains);
+    const coveringRule = findProtectingRule(domain, nextProtected);
 
-      const nextState: ProviderState = {
-        ...current,
-        protectedDomains: nextProtected,
-      };
+    if (coveringRule) {
+      nextProtected.delete(coveringRule);
+      // Another rule may still cover it (e.g. both "chase.com" and "alerts.chase.com" were added).
+      let other: string | undefined;
+      while ((other = findProtectingRule(domain, nextProtected))) nextProtected.delete(other);
+      showToast(
+        'Domain Unprotected',
+        coveringRule === domain
+          ? `${domain} can now be selected for purge.`
+          : `Removed protection for ${coveringRule} and its subdomains.`,
+        'info'
+      );
+    } else {
+      nextProtected.add(domain);
+      // Remove it (and any newly covered subdomains) from the selection
+      setSelectedDomainNames((sel) => new Set([...sel].filter((d) => !isDomainProtected(d, nextProtected))));
+      showToast('Domain Shielded', `${domain} and its subdomains are protected from deletion.`, 'info');
+    }
 
-      statesRef.current = {
-        ...statesRef.current,
-        [currentProvider]: nextState,
-      };
-
-      return {
-        ...prev,
-        [currentProvider]: nextState,
-      };
-    });
+    saveProtectedDomains(currentProvider, nextProtected);
+    const nextState: ProviderState = { ...current, protectedDomains: nextProtected };
+    statesRef.current = { ...statesRef.current, [currentProvider]: nextState };
+    setStates((prev) => ({ ...prev, [currentProvider]: { ...prev[currentProvider], protectedDomains: nextProtected } }));
   };
 
   // Selection handlers
   const handleToggleSelect = (domain: string) => {
-    if (activeState.protectedDomains.has(domain)) return;
+    if (isDomainProtected(domain, activeState.protectedDomains)) return;
     setSelectedDomainNames((prev) => {
       const next = new Set(prev);
       if (next.has(domain)) {
@@ -571,7 +622,7 @@ export default function App() {
   };
 
   const handleSelectAll = (domainList: string[]) => {
-    setSelectedDomainNames(new Set(domainList.filter((d) => !activeState.protectedDomains.has(d))));
+    setSelectedDomainNames(new Set(domainList.filter((d) => !isDomainProtected(d, activeState.protectedDomains))));
   };
 
   const handleClearSelection = () => {
@@ -597,7 +648,7 @@ export default function App() {
       ...prev,
       [currentProvider]: [],
     }));
-    showToast('Scope Updated', `Switched scan scope to "${newFilter}". Scanning...`, 'info');
+    showToast('Scope Updated', 'Switched scan scope. Scanning...', 'info');
     const currentToken = currentProvider === 'google' ? (accountsRef.current.google.accessToken || getStoredToken()) : accountsRef.current[currentProvider].accessToken;
     scanBatch(null, newFilter, currentProvider, currentToken || undefined);
   };
@@ -881,7 +932,7 @@ export default function App() {
         group={inspectDomain?.group || null}
         onDeleteDomain={handleDeleteSingleDomain}
         onToggleProtect={handleToggleProtect}
-        isProtected={inspectDomain ? activeState.protectedDomains.has(inspectDomain.domain) : false}
+        isProtected={inspectDomain ? isDomainProtected(inspectDomain.domain, activeState.protectedDomains) : false}
       />
 
       {/* Connect Account Modal */}

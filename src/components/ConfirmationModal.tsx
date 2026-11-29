@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Trash2, ShieldAlert, CheckCircle, Loader2, ArrowRight } from 'lucide-react';
 import type { DomainGroup } from '../types/provider.ts';
 
@@ -18,6 +18,14 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   const [permanent, setPermanent] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Always start from the safe, recoverable option.
+  useEffect(() => {
+    if (isOpen) {
+      setPermanent(false);
+      setError(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -128,7 +136,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   {!permanent && <CheckCircle className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Safely recoverable for 30 days. Recommended.
+                  Recoverable from Trash until your provider empties it. Recommended.
                 </p>
               </button>
 
