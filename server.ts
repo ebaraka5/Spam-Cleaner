@@ -17,6 +17,16 @@ const IMAP_BATCH = 500;
 
 // Behind the hosting provider's proxy, so req.ip is the real client address.
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Basic hardening headers. Framing is blocked so the purge buttons can't be click-jacked.
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 app.use(express.json({ limit: '2mb' }));
 
 // ==========================================
@@ -48,7 +58,7 @@ function rateLimit(max: number, windowMs: number) {
 
 app.use('/api', rateLimit(240, 60_000));
 // IMAP logins are expensive and could be abused for password guessing, so limit them harder.
-app.use('/api/imap', rateLimit(30, 60_000));
+app.use('/api/imap', rateLimit(60, 60_000));
 
 const bearer = (req: Request) => req.headers.authorization?.replace(/^Bearer\s+/i, '').trim() || '';
 
@@ -151,6 +161,18 @@ function toSequenceSet(uids: number[]): string {
   return parts.join(',');
 }
 
+function sendImapError(res: Response, err: unknown, fallback: string) {
+  const e = err as { message?: string; authenticationFailed?: boolean; responseText?: string };
+  const text = `${e?.message || ''} ${e?.responseText || ''}`;
+  const authFailed = e?.authenticationFailed || /authenticat|invalid credentials|login failed/i.test(text);
+  if (!authFailed) console.error(fallback, e?.message);
+  res.status(authFailed ? 401 : 500).json({
+    error: authFailed
+      ? 'Sign-in failed. Check your email address and App Password (a normal account password will not work).'
+      : e?.message || fallback,
+  });
+}
+
 async function searchUids(client: ImapFlow, query: Parameters<ImapFlow['search']>[0]): Promise<number[]> {
   const result = await client.search(query, { uid: true });
   return Array.isArray(result) ? result : [];
@@ -201,13 +223,7 @@ app.post('/api/imap/scan', async (req: Request, res: Response) => {
       lock.release();
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : '';
-    const authFailed = /auth|credential|login/i.test(message) || (err as { authenticationFailed?: boolean })?.authenticationFailed;
-    res.status(authFailed ? 401 : 500).json({
-      error: authFailed
-        ? 'Sign-in failed. Check your email address and App Password (a normal account password will not work).'
-        : message || 'Failed to connect or scan via IMAP',
-    });
+    sendImapError(res, err, 'Failed to connect or scan via IMAP');
   } finally {
     await client.logout().catch(() => client.close());
   }
@@ -234,42 +250,69 @@ app.post('/api/imap/delete', async (req: Request, res: Response) => {
 
     const lock = await client.getMailboxLock('INBOX');
     try {
-      // Only count messages that actually exist; ones already gone are treated as done.
-      const existing = await searchUids(client, { uid: toSequenceSet(uids) });
-      if (existing.length === 0) {
-        return res.json({ success: true, count: 0 });
-      }
-      const range = toSequenceSet(existing);
+      // Work in groups so the IMAP commands stay short (servers cap command length).
+      const GROUP = 500;
+      let count = 0;
+      const failedIds: string[] = [];
+      let groupError: string | undefined;
+      for (let i = 0; i < uids.length; i += GROUP) {
+        const group = uids.slice(i, i + GROUP);
+        try {
+          // Only count messages that actually exist; ones already gone are treated as done.
+          const existing = await searchUids(client, { uid: toSequenceSet(group) });
+          if (existing.length === 0) continue;
+          const range = toSequenceSet(existing);
 
-      if (permanent) {
-        // Flags \Deleted and expunges, so the messages are really removed.
-        const ok = await client.messageDelete(range, { uid: true });
-        if (!ok) throw new Error('The mail server refused to delete the messages');
-      } else {
-        const moved = await client.messageMove(range, trashPath, { uid: true });
-        if (!moved) throw new Error(`Could not move messages to "${trashPath}"`);
+          if (permanent) {
+            // Flags \Deleted and expunges, so the messages are really removed.
+            const ok = await client.messageDelete(range, { uid: true });
+            if (!ok) throw new Error('The mail server refused to delete the messages');
+          } else {
+            const moved = await client.messageMove(range, trashPath, { uid: true });
+            if (!moved) throw new Error(`Could not move messages to "${trashPath}"`);
+          }
+
+          // Verify: anything still in the inbox failed.
+          const left = new Set(await searchUids(client, { uid: range }));
+          for (const uid of existing) {
+            if (left.has(uid)) failedIds.push(String(uid));
+            else count++;
+          }
+        } catch (err) {
+          if (count === 0 && failedIds.length === 0) throw err;
+          // Earlier groups already succeeded: report them, and everything from here as failed.
+          groupError = err instanceof Error ? err.message : 'Delete failed';
+          failedIds.push(...uids.slice(i).map(String));
+          break;
+        }
       }
 
-      // Verify: anything still in the inbox failed.
-      const left = new Set(await searchUids(client, { uid: range }));
-      const failedIds = existing.filter((u) => left.has(u)).map(String);
       res.json({
         success: failedIds.length === 0,
-        count: existing.length - failedIds.length,
+        count,
         failedIds: failedIds.length ? failedIds : undefined,
-        error: failedIds.length ? 'Some messages could not be removed' : undefined,
+        error: failedIds.length ? groupError || 'Some messages could not be removed' : undefined,
       });
     } finally {
       lock.release();
     }
   } catch (err) {
-    sendError(res, err, 'Failed to delete messages via IMAP');
+    sendImapError(res, err, 'Failed to delete messages via IMAP');
   } finally {
     await client.logout().catch(() => client.close());
   }
 });
 
 app.use('/api', (_req: Request, res: Response) => res.status(404).json({ error: 'Not found' }));
+
+// Malformed or oversized JSON bodies: answer in JSON like every other API error.
+app.use('/api', (err: { status?: number; type?: string }, _req: Request, res: Response, next: NextFunction) => {
+  if (!err) return next();
+  const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+  res.status(status).json({
+    error: err.type === 'entity.too.large' ? 'Request too large' : status === 400 ? 'Invalid request body' : 'Server error',
+  });
+});
 
 // ==========================================
 // VITE OR STATIC SERVING

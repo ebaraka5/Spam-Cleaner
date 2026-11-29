@@ -246,6 +246,8 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 - **Safe-sender detection**: Banks, payment providers, receipts and account-security senders are flagged as *Important*, are never included by "Select Marketing & Social", and trigger a warning in the confirmation dialog.
 - **Token handling**: The Google access token is kept in `sessionStorage` only (cleared when the tab closes) and is sent straight to Google from the browser.
 - **Rate limiting**: The API is rate limited per IP, with a stricter limit on IMAP logins.
+- **Security headers**: Pages are served with `X-Frame-Options: DENY` (prevents click-jacking of the purge buttons), `nosniff` and a strict referrer policy. Note this also stops the app from being shown inside an iframe-based preview.
+- **Session expiry**: Google and Microsoft access tokens expire after about an hour. When that happens the app clears the token and asks you to reconnect.
 
 ---
 

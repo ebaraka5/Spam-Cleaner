@@ -1,4 +1,5 @@
 import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
+import { postJson, deleteInChunks } from './proxy.ts';
 
 export interface ImapCredentials {
   user: string;
@@ -10,24 +11,6 @@ export interface ImapCredentials {
 const BACKEND_REQUIRED =
   'IMAP needs the Email Cleaner Node.js server (browsers cannot open IMAP connections). Make sure the full server is deployed, not just the static front end.';
 
-async function post<T>(path: string, body: unknown, fallbackError: string): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error(BACKEND_REQUIRED);
-  }
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) throw new Error(BACKEND_REQUIRED);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || fallbackError);
-  return data as T;
-}
-
 export class YahooImapAdapter implements EmailProviderAdapter {
   private creds: ImapCredentials;
 
@@ -36,16 +19,25 @@ export class YahooImapAdapter implements EmailProviderAdapter {
   }
 
   async scanBatch(cursor?: string, _queryFilter?: string): Promise<BatchScanResult> {
-    return post<BatchScanResult>(
+    return postJson<BatchScanResult>(
       '/api/imap/scan',
       { ...this.creds, cursor },
-      'IMAP scan failed. Please verify your email address and App Password.'
+      {
+        fallbackError: 'IMAP scan failed. Please verify your email address and App Password.',
+        notJsonError: BACKEND_REQUIRED,
+      }
     );
   }
 
   async deleteBatch(messageIds: string[], permanent: boolean = false): Promise<DeleteResult> {
     if (!messageIds || messageIds.length === 0) return { success: true, count: 0 };
-    return post<DeleteResult>('/api/imap/delete', { ...this.creds, messageIds, permanent }, 'IMAP delete failed.');
+    return deleteInChunks(messageIds, (chunk) =>
+      postJson<DeleteResult>(
+        '/api/imap/delete',
+        { ...this.creds, messageIds: chunk, permanent },
+        { fallbackError: 'IMAP delete failed.', notJsonError: BACKEND_REQUIRED }
+      )
+    );
   }
 
   async getAccountInfo() {

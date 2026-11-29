@@ -1,3 +1,4 @@
+import { postJson, deleteInChunks } from './proxy.ts';
 import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
 import { graphScan, graphDelete } from '../../shared/graphApi.ts';
 
@@ -8,17 +9,6 @@ export const MS_MOCK_TOKEN = 'mock_ms_graph_token_demo_mode';
  * the access token never passes through our server unless the browser cannot
  * reach Graph at all.
  */
-async function viaProxy<T>(path: string, token: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data as T;
-}
-
 const isNetworkError = (err: unknown) => err instanceof TypeError;
 
 export class MicrosoftGraphAdapter implements EmailProviderAdapter {
@@ -69,7 +59,10 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
       return await graphScan(this.accessToken, cursor, queryFilter);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
-      return viaProxy<BatchScanResult>('/api/graph/scan', this.accessToken, { cursor, queryFilter });
+      return postJson<BatchScanResult>('/api/graph/scan', { cursor, queryFilter }, {
+        token: this.accessToken,
+        fallbackError: 'Scan failed',
+      });
     }
   }
 
@@ -82,7 +75,12 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
       return await graphDelete(this.accessToken, messageIds, permanent);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
-      return viaProxy<DeleteResult>('/api/graph/delete', this.accessToken, { messageIds, permanent });
+      return deleteInChunks(messageIds, (chunk) =>
+        postJson<DeleteResult>('/api/graph/delete', { messageIds: chunk, permanent }, {
+          token: this.accessToken,
+          fallbackError: 'Delete failed',
+        })
+      );
     }
   }
 

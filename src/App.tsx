@@ -61,14 +61,14 @@ const DEFAULT_PROVIDER_STATE: ProviderState = {
   protectedDomains: new Set(),
 };
 
+// Outlook and Yahoo credentials are deliberately never stored, so after a reload only
+// Gmail (whose token survives in this tab's sessionStorage) or the demo can be restored.
 const getInitialProvider = (): ProviderType => {
   try {
-    const saved = sessionStorage.getItem('ec_active_provider') || localStorage.getItem('ec_active_provider');
-    if (saved && (saved === 'google' || saved === 'microsoft' || saved === 'yahoo' || saved === 'demo')) {
-      return saved as ProviderType;
-    }
-    const token = getStoredToken();
-    if (token) return 'google';
+    const saved = sessionStorage.getItem('ec_active_provider');
+    if (saved === 'demo') return 'demo';
+    // 'google' is also saved just before the redirect sign-in, so the user returns to that tab.
+    if (saved === 'google' || getStoredToken()) return 'google';
   } catch {
     // ignore
   }
@@ -115,7 +115,13 @@ export default function App() {
   const autoScanRef = useRef(false);
 
   // Scan folder scope filter and previews
-  const [queryFilter, setQueryFilter] = useState<string>('in:inbox');
+  // Each provider keeps its own scope, so a cursor is never reused with a different filter.
+  const [queryFilters, setQueryFilters] = useState<Record<ProviderType, string>>({
+    google: 'in:inbox',
+    microsoft: 'in:inbox',
+    yahoo: 'in:inbox',
+    demo: 'in:inbox',
+  });
   const [recentPreviews, setRecentPreviews] = useState<Record<ProviderType, MessagePreview[]>>({
     google: [],
     microsoft: [],
@@ -141,8 +147,8 @@ export default function App() {
   const statesRef = useRef<Record<ProviderType, ProviderState>>(states);
   statesRef.current = states;
 
-  const queryFilterRef = useRef<string>(queryFilter);
-  queryFilterRef.current = queryFilter;
+  const queryFiltersRef = useRef<Record<ProviderType, string>>(queryFilters);
+  queryFiltersRef.current = queryFilters;
 
   const isScanningRef = useRef<boolean>(isScanning);
   isScanningRef.current = isScanning;
@@ -152,12 +158,59 @@ export default function App() {
   const activeAccount = accounts[currentProvider];
 
   // Show toast notification
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((title: string, subtitle?: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ title, subtitle, type });
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 4500);
+    // Restart the timer so a new toast isn't dismissed early by an older one's timer.
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), type === 'error' ? 7000 : 4500);
   }, []);
+
+  // Bumped whenever a provider's scan results are reset (reset, scope change, connect,
+  // disconnect). A scan that started before the bump discards its results.
+  const scanGenerationRef = useRef<Record<ProviderType, number>>({ google: 0, microsoft: 0, yahoo: 0, demo: 0 });
+
+  const resetProviderResults = useCallback((provider: ProviderType) => {
+    scanGenerationRef.current[provider]++;
+    if (currentProviderRef.current === provider) autoScanRef.current = false;
+    setStates((prev) => {
+      const next = {
+        ...prev,
+        [provider]: { ...DEFAULT_PROVIDER_STATE, protectedDomains: prev[provider].protectedDomains },
+      };
+      statesRef.current = next;
+      return next;
+    });
+    setRecentPreviews((prev) => ({ ...prev, [provider]: [] }));
+    if (currentProviderRef.current === provider) setSelectedDomainNames(new Set());
+  }, []);
+
+  // An expired or rejected credential: drop it and ask the user to reconnect, instead of
+  // failing every request from now on.
+  const handleAuthExpired = useCallback((provider: ProviderType, failedToken?: string) => {
+    if (provider === 'demo') return;
+    // The user may have reconnected while the failing request was in flight.
+    const currentToken = accountsRef.current[provider].accessToken;
+    if (failedToken && currentToken && currentToken !== failedToken) return;
+    if (provider === 'google') setStoredToken(null);
+    autoScanRef.current = false;
+    const disconnected: EmailAccount = {
+      ...accountsRef.current[provider],
+      isConnected: false,
+      accessToken: undefined,
+      imapConfig: undefined,
+    };
+    accountsRef.current = { ...accountsRef.current, [provider]: disconnected };
+    setAccounts((prev) => ({ ...prev, [provider]: disconnected }));
+    showToast(
+      provider === 'yahoo' ? 'Sign-in Failed' : 'Session Expired',
+      provider === 'yahoo'
+        ? 'Your email or App Password was rejected. Please connect again.'
+        : 'Your sign-in has expired. Please connect your account again to continue.',
+      'error'
+    );
+    if (currentProviderRef.current === provider) setIsConnectModalOpen(true);
+  }, [showToast]);
 
   // Factory to instantiate the correct EmailProviderAdapter given explicit provider & token
   const getAdapterFor = useCallback((provider: ProviderType, tokenOverride?: string): EmailProviderAdapter => {
@@ -236,14 +289,27 @@ export default function App() {
         return null;
       }
 
+      const currentState = statesRef.current[targetProvider];
+      // Without an explicit cursor, a finished scan must not silently restart from the top
+      // (that would count every email twice).
+      if (cursorOverride === undefined && currentState.batchNumber > 0 && !currentState.hasMore) {
+        showToast('Scan Complete', 'Every email in this scope has already been scanned. Use Reset to start over.', 'info');
+        return null;
+      }
+
+      const generation = scanGenerationRef.current[targetProvider];
       setIsScanning(true);
       isScanningRef.current = true;
       try {
         const adapter = getAdapterFor(targetProvider, targetToken || undefined);
-        const currentState = statesRef.current[targetProvider];
         const cursorToUse = cursorOverride !== undefined ? cursorOverride : currentState.cursor;
-        const filterToUse = filterOverride !== undefined ? filterOverride : queryFilterRef.current;
+        const filterToUse = filterOverride !== undefined ? filterOverride : queryFiltersRef.current[targetProvider];
         const result = await adapter.scanBatch(cursorToUse || undefined, filterToUse);
+
+        // Results were reset (or the account changed) while this batch was in flight.
+        if (scanGenerationRef.current[targetProvider] !== generation) {
+          return null;
+        }
 
         if (result.skipped && result.skipped > 0) {
           showToast(
@@ -268,12 +334,24 @@ export default function App() {
 
           for (const [domain, newGroup] of Object.entries(result.domains)) {
             if (!updatedDomains[domain]) {
-              updatedDomains[domain] = { ...newGroup };
+              updatedDomains[domain] = { ...newGroup, count: newGroup.messageIds.length };
             } else {
-              const existing = updatedDomains[domain];
-              existing.count += newGroup.count;
-              existing.messageIds = Array.from(new Set([...existing.messageIds, ...newGroup.messageIds]));
-              existing.estimatedSizeKb = (existing.estimatedSizeKb || 0) + (newGroup.estimatedSizeKb || 0);
+              // Copy rather than mutate: the old object may be held by an open dialog.
+              const existing = { ...updatedDomains[domain] };
+              updatedDomains[domain] = existing;
+              const knownIds = new Set(existing.messageIds);
+              const freshIds = newGroup.messageIds.filter((id) => !knownIds.has(id));
+              existing.messageIds = [...existing.messageIds, ...freshIds];
+              existing.count = existing.messageIds.length;
+              if (newGroup.estimatedSizeKb && freshIds.length > 0) {
+                const share = freshIds.length / Math.max(1, newGroup.messageIds.length);
+                existing.estimatedSizeKb = Math.round((existing.estimatedSizeKb || 0) + newGroup.estimatedSizeKb * share);
+              }
+              const newTime = newGroup.lastDate ? new Date(newGroup.lastDate).getTime() : NaN;
+              const oldTime = existing.lastDate ? new Date(existing.lastDate).getTime() : NaN;
+              if (!Number.isNaN(newTime) && (Number.isNaN(oldTime) || newTime > oldTime)) {
+                existing.lastDate = newGroup.lastDate;
+              }
 
               if (newGroup.sampleSubjects) {
                 const combinedSubjects = Array.from(new Set([...(existing.sampleSubjects || []), ...newGroup.sampleSubjects]));
@@ -308,7 +386,13 @@ export default function App() {
 
         return result;
       } catch (err: unknown) {
-        const error = err as { message?: string };
+        const error = err as { message?: string; status?: number };
+        autoScanRef.current = false;
+        setIsAutoScanning(false);
+        if (error.status === 401) {
+          handleAuthExpired(targetProvider, targetToken || undefined);
+          return null;
+        }
         const msg = error.message || 'Could not fetch batch';
         showToast('Scan Failed', msg, 'error');
 
@@ -323,13 +407,15 @@ export default function App() {
         isScanningRef.current = false;
       }
     },
-    [getAdapterFor, showToast]
+    [getAdapterFor, showToast, handleAuthExpired]
   );
 
   // Initialize Firebase Auth Listener for Google
   useEffect(() => {
     const unsubscribe = initAuth(
-      (user, token) => {
+      (user, token, isFreshSignIn) => {
+        const previousToken = accountsRef.current.google.accessToken;
+        if (isFreshSignIn && previousToken && previousToken !== token) resetProviderResults('google');
         const updatedGoogle: EmailAccount = {
           id: 'google',
           provider: 'google',
@@ -345,20 +431,22 @@ export default function App() {
         }));
         accountsRef.current.google = updatedGoogle;
 
-        try {
-          sessionStorage.setItem('ec_active_provider', 'google');
-          localStorage.setItem('ec_active_provider', 'google');
-        } catch {}
+        // A silent session restore must not yank the user off the tab they were on.
+        if (!isFreshSignIn && currentProviderRef.current !== 'google') return;
 
-        setCurrentProvider('google');
-        currentProviderRef.current = 'google';
-
-        showToast('Google Connected', `Signed in as ${user.email || 'Google User'}.`, 'success');
+        if (isFreshSignIn) {
+          try {
+            sessionStorage.setItem('ec_active_provider', 'google');
+          } catch {}
+          setCurrentProvider('google');
+          currentProviderRef.current = 'google';
+          showToast('Google Connected', `Signed in as ${user.email || 'Google User'}.`, 'success');
+        }
 
         // Automatically scan Google messages ONLY ONCE per session
         if (!hasAutoScannedRef.current.google && statesRef.current.google.totalScanned === 0) {
           hasAutoScannedRef.current.google = true;
-          scanBatch(null, queryFilterRef.current, 'google', token);
+          scanBatch(null, queryFiltersRef.current.google, 'google', token);
         }
       },
       () => {
@@ -378,7 +466,8 @@ export default function App() {
           }));
           accountsRef.current.google = disconnected;
         }
-      }
+      },
+      (message) => showToast('Google Sign-in Failed', message, 'error')
     );
 
     return () => {
@@ -386,7 +475,7 @@ export default function App() {
         unsubscribe();
       }
     };
-  }, [scanBatch, showToast]);
+  }, [scanBatch, showToast, resetProviderResults]);
 
   // Auto scan continuously in 500-batch increments until done or cancelled
   const handleToggleAutoScan = async () => {
@@ -401,6 +490,12 @@ export default function App() {
       return;
     }
 
+    const startState = statesRef.current[currentProvider];
+    if (startState.batchNumber > 0 && !startState.hasMore) {
+      showToast('Scan Complete', 'Every email in this scope has already been scanned. Use Reset to start over.', 'info');
+      return;
+    }
+
     autoScanRef.current = true;
     setIsAutoScanning(true);
 
@@ -408,8 +503,10 @@ export default function App() {
     const currentToken = currentProvider === 'google' ? (accountsRef.current.google.accessToken || getStoredToken()) : accountsRef.current[currentProvider].accessToken;
     let finished = false;
     let failed = false;
-    while (autoScanRef.current) {
-      const res = await scanBatch(nextCur, queryFilterRef.current, currentProvider, currentToken || undefined);
+    const loopProvider = currentProvider;
+    const loopGeneration = scanGenerationRef.current[loopProvider];
+    while (autoScanRef.current && scanGenerationRef.current[loopProvider] === loopGeneration) {
+      const res = await scanBatch(nextCur, queryFiltersRef.current[loopProvider], loopProvider, currentToken || undefined);
       if (!res) {
         failed = true;
         break;
@@ -436,21 +533,13 @@ export default function App() {
   const handleResetScan = async () => {
     if (currentProvider === 'demo') {
       try {
-        const demoAdapter = new DemoAdapter();
-        await demoAdapter.resetDemo();
+        await new DemoAdapter().resetDemo();
       } catch {
         // ignore
       }
     }
-
-    setStates((prev) => ({
-      ...prev,
-      [currentProvider]: {
-        ...DEFAULT_PROVIDER_STATE,
-        protectedDomains: prev[currentProvider].protectedDomains,
-      },
-    }));
-    setSelectedDomainNames(new Set());
+    setIsAutoScanning(false);
+    resetProviderResults(currentProvider);
     showToast('Reset Complete', 'Inbox scan state cleared.', 'info');
   };
 
@@ -470,39 +559,40 @@ export default function App() {
       const adapter = getAdapterFor(currentProvider, currentToken || undefined);
       const allMessageIds = targets.flatMap((d) => d.group.messageIds);
 
+      const purgeProvider = currentProvider;
       const result = await adapter.deleteBatch(allMessageIds, permanent);
       const failed = new Set(result.failedIds || []);
+      const deleted = new Set(allMessageIds.filter((id) => !failed.has(id)));
 
-      // Work out, per domain, what was really removed so the stats stay honest on partial failure.
+      // Size freed, from the groups as they were when the purge was confirmed.
       let reclaimedKb = 0;
-      let cleanedDomains = 0;
-      const updates: Record<string, DomainGroup | null> = {};
-      for (const { domain, group } of targets) {
-        const remainingIds = group.messageIds.filter((id) => failed.has(id));
-        const removed = group.messageIds.length - remainingIds.length;
-        if (removed === 0) continue;
-        const sizePerMessage = (group.estimatedSizeKb || 0) / Math.max(1, group.messageIds.length);
-        reclaimedKb += sizePerMessage * removed;
-        if (remainingIds.length === 0) {
-          updates[domain] = null;
-          cleanedDomains++;
-        } else {
-          updates[domain] = {
-            ...group,
-            count: remainingIds.length,
-            messageIds: remainingIds,
-            estimatedSizeKb: group.estimatedSizeKb !== undefined ? Math.round(sizePerMessage * remainingIds.length) : undefined,
-          };
-        }
+      for (const { group } of targets) {
+        const removed = group.messageIds.filter((id) => deleted.has(id)).length;
+        reclaimedKb += ((group.estimatedSizeKb || 0) / Math.max(1, group.messageIds.length)) * removed;
       }
       const reclaimedMb = reclaimedKb / 1024;
 
+      // Remove exactly the deleted IDs from the *current* state: a scan may have added
+      // more emails to these domains while the dialog was open, and those must stay.
       setStates((prev) => {
-        const current = prev[currentProvider];
+        const current = prev[purgeProvider];
         const nextDomains = { ...current.domains };
-        for (const [name, updated] of Object.entries(updates)) {
-          if (updated) nextDomains[name] = updated;
-          else delete nextDomains[name];
+        for (const { domain } of targets) {
+          const group = nextDomains[domain];
+          if (!group) continue;
+          const remainingIds = group.messageIds.filter((id) => !deleted.has(id));
+          if (remainingIds.length === group.messageIds.length) continue;
+          if (remainingIds.length === 0) {
+            delete nextDomains[domain];
+          } else {
+            const perMessage = (group.estimatedSizeKb || 0) / Math.max(1, group.messageIds.length);
+            nextDomains[domain] = {
+              ...group,
+              messageIds: remainingIds,
+              count: remainingIds.length,
+              estimatedSizeKb: group.estimatedSizeKb !== undefined ? Math.round(perMessage * remainingIds.length) : undefined,
+            };
+          }
         }
 
         const nextState: ProviderState = {
@@ -514,22 +604,19 @@ export default function App() {
 
         statesRef.current = {
           ...statesRef.current,
-          [currentProvider]: nextState,
+          [purgeProvider]: nextState,
         };
 
         return {
           ...prev,
-          [currentProvider]: nextState,
+          [purgeProvider]: nextState,
         };
       });
 
-      // Clear selection for domains that are fully cleaned
+      // Clear selection for domains that no longer exist
       setSelectedDomainNames((prev) => {
-        const next = new Set(prev);
-        for (const [name, updated] of Object.entries(updates)) {
-          if (!updated) next.delete(name);
-        }
-        return next;
+        const remaining = statesRef.current[purgeProvider].domains;
+        return new Set([...prev].filter((name) => remaining[name]));
       });
 
       const sizeText = reclaimedMb > 0 ? ` Freed ~${reclaimedMb.toFixed(1)} MB.` : '';
@@ -537,7 +624,7 @@ export default function App() {
         triggerPurgeConfetti();
         showToast(
           `${permanent ? 'Deleted' : 'Trashed'} ${result.count.toLocaleString()} Emails`,
-          `Cleaned ${cleanedDomains} domain(s).${sizeText}`,
+          `Cleaned ${targets.length} domain(s).${sizeText}`,
           'success'
         );
       } else if (result.count > 0) {
@@ -550,7 +637,12 @@ export default function App() {
         throw new Error(result.error || 'No emails were deleted');
       }
     } catch (err: unknown) {
-      const error = err as { message?: string };
+      const error = err as { message?: string; status?: number };
+      if (error.status === 401) {
+        setIsConfirmModalOpen(false);
+        handleAuthExpired(currentProvider, accountsRef.current[currentProvider].accessToken);
+        return;
+      }
       showToast('Purge Failed', error.message || 'Could not delete emails', 'error');
       throw err;
     }
@@ -622,7 +714,14 @@ export default function App() {
   };
 
   const handleSelectAll = (domainList: string[]) => {
-    setSelectedDomainNames(new Set(domainList.filter((d) => !isDomainProtected(d, activeState.protectedDomains))));
+    setSelectedDomainNames(
+      (prev) => new Set([...prev, ...domainList.filter((d) => !isDomainProtected(d, activeState.protectedDomains))])
+    );
+  };
+
+  const handleDeselect = (domainList: string[]) => {
+    const remove = new Set(domainList);
+    setSelectedDomainNames((prev) => new Set([...prev].filter((d) => !remove.has(d))));
   };
 
   const handleClearSelection = () => {
@@ -630,38 +729,36 @@ export default function App() {
   };
 
   const handleQueryFilterChange = async (newFilter: string) => {
-    setQueryFilter(newFilter);
-    queryFilterRef.current = newFilter;
-    setStates((prev) => {
-      const next = {
-        ...prev,
-        [currentProvider]: {
-          ...DEFAULT_PROVIDER_STATE,
-          protectedDomains: prev[currentProvider].protectedDomains,
-        },
-      };
-      statesRef.current = next;
-      return next;
-    });
-    setSelectedDomainNames(new Set());
-    setRecentPreviews((prev) => ({
-      ...prev,
-      [currentProvider]: [],
-    }));
+    const provider = currentProvider;
+    setIsAutoScanning(false);
+    resetProviderResults(provider);
+    queryFiltersRef.current = { ...queryFiltersRef.current, [provider]: newFilter };
+    setQueryFilters((prev) => ({ ...prev, [provider]: newFilter }));
     showToast('Scope Updated', 'Switched scan scope. Scanning...', 'info');
-    const currentToken = currentProvider === 'google' ? (accountsRef.current.google.accessToken || getStoredToken()) : accountsRef.current[currentProvider].accessToken;
-    scanBatch(null, newFilter, currentProvider, currentToken || undefined);
+    const currentToken = provider === 'google' ? (accountsRef.current.google.accessToken || getStoredToken()) : accountsRef.current[provider].accessToken;
+    scanBatch(null, newFilter, provider, currentToken || undefined);
+  };
+
+  // Kick off the first scan for a newly connected account, waiting (briefly) for any
+  // scan that is still in flight so the request isn't silently dropped.
+  const scanWhenIdle = async (provider: ProviderType, token?: string) => {
+    autoScanRef.current = false;
+    setIsAutoScanning(false);
+    for (let waited = 0; isScanningRef.current && waited < 60_000; waited += 250) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    scanBatch(null, queryFiltersRef.current[provider], provider, token);
   };
 
   // Connect callbacks
   const handleConnectGoogle = (token: string, user: { email: string; name?: string }) => {
+    resetProviderResults('google');
     setStoredToken(token);
     if (user.email) {
       setStoredEmail(user.email);
     }
     try {
       sessionStorage.setItem('ec_active_provider', 'google');
-      localStorage.setItem('ec_active_provider', 'google');
     } catch {
       // ignore
     }
@@ -685,15 +782,24 @@ export default function App() {
     currentProviderRef.current = 'google';
     setSelectedDomainNames(new Set());
 
-    showToast('Google Connected', `Signed in as ${user.email}. Scanning your real inbox...`, 'success');
+    showToast('Google Connected', `Signed in as ${user.email}. Scanning your inbox...`, 'success');
     hasAutoScannedRef.current.google = true;
-    scanBatch(null, queryFilterRef.current, 'google', token);
+    scanWhenIdle('google', token);
+
+    // A manually pasted token has no profile attached; look up the real address.
+    if (!user.email || user.email === 'Connected Google Account') {
+      new GmailAdapter(token).getAccountInfo().then((info) => {
+        if (accountsRef.current.google.accessToken !== token || info.email === 'Google Gmail Account') return;
+        setStoredEmail(info.email);
+        setAccounts((prev) => ({ ...prev, google: { ...prev.google, email: info.email } }));
+      });
+    }
   };
 
   const handleConnectMicrosoft = (token: string, email: string) => {
+    resetProviderResults('microsoft');
     try {
       sessionStorage.setItem('ec_active_provider', 'microsoft');
-      localStorage.setItem('ec_active_provider', 'microsoft');
     } catch {
       // ignore
     }
@@ -717,13 +823,13 @@ export default function App() {
     setSelectedDomainNames(new Set());
 
     showToast('Microsoft Connected', `Connected as ${email}. Scanning...`, 'success');
-    scanBatch(null, queryFilterRef.current, 'microsoft', token);
+    scanWhenIdle('microsoft', token);
   };
 
   const handleConnectYahoo = (creds: { user: string; pass: string; host?: string; port?: number }) => {
+    resetProviderResults('yahoo');
     try {
       sessionStorage.setItem('ec_active_provider', 'yahoo');
-      localStorage.setItem('ec_active_provider', 'yahoo');
     } catch {
       // ignore
     }
@@ -746,11 +852,14 @@ export default function App() {
     currentProviderRef.current = 'yahoo';
     setSelectedDomainNames(new Set());
 
-    showToast('Yahoo Mail Connected', `Authenticated IMAP for ${creds.user}. Scanning...`, 'success');
-    scanBatch(null, queryFilterRef.current, 'yahoo');
+    showToast('Connecting to Mailbox', `Signing in as ${creds.user} and scanning...`, 'info');
+    scanWhenIdle('yahoo');
   };
 
   const handleDisconnectProvider = async (provider: ProviderType) => {
+    // Forget this account's scan results so nothing can be purged against a different account later.
+    setIsAutoScanning(false);
+    resetProviderResults(provider);
     if (provider === 'google') {
       await googleLogout();
       hasAutoScannedRef.current.google = false;
@@ -773,7 +882,6 @@ export default function App() {
     if (currentProvider === provider) {
       try {
         sessionStorage.setItem('ec_active_provider', 'demo');
-        localStorage.setItem('ec_active_provider', 'demo');
       } catch {
         // ignore
       }
@@ -799,7 +907,7 @@ export default function App() {
     }
     if (!hasLoadedInitialDemo.current && currentProvider === 'demo' && activeState.totalScanned === 0) {
       hasLoadedInitialDemo.current = true;
-      scanBatch(null, queryFilterRef.current, 'demo');
+      scanBatch(null, queryFiltersRef.current.demo, 'demo');
     }
   }, [currentProvider, activeState.totalScanned, scanBatch]);
 
@@ -836,9 +944,9 @@ export default function App() {
           // Automatically scan if switching to connected Google or Demo with 0 scanned emails
           const googleToken = accountsRef.current.google.accessToken || getStoredToken();
           if (p === 'google' && googleToken && statesRef.current.google.totalScanned === 0 && !isScanningRef.current) {
-            scanBatch(null, queryFilterRef.current, 'google', googleToken);
+            scanBatch(null, queryFiltersRef.current.google, 'google', googleToken);
           } else if (p === 'demo' && statesRef.current.demo.totalScanned === 0 && !isScanningRef.current) {
-            scanBatch(null, queryFilterRef.current, 'demo');
+            scanBatch(null, queryFiltersRef.current.demo, 'demo');
           }
         }}
         accounts={accounts}
@@ -896,7 +1004,7 @@ export default function App() {
           selectedDomainsCount={selectedDomainNames.size}
           selectedEmailsCount={selectedEmailsCount}
           onTriggerBulkDelete={handleTriggerBulkDelete}
-          queryFilter={queryFilter}
+          queryFilter={queryFilters[currentProvider]}
           onQueryFilterChange={handleQueryFilterChange}
           recentPreviews={recentPreviews[currentProvider] || []}
         />
@@ -909,6 +1017,7 @@ export default function App() {
           onToggleSelect={handleToggleSelect}
           onSelectAll={handleSelectAll}
           onClearSelection={handleClearSelection}
+          onDeselect={handleDeselect}
           onDeleteSingleDomain={handleDeleteSingleDomain}
           onOpenDetails={(domain, group) => setInspectDomain({ domain, group })}
           protectedDomains={activeState.protectedDomains}
@@ -929,7 +1038,7 @@ export default function App() {
         isOpen={inspectDomain !== null}
         onClose={() => setInspectDomain(null)}
         domain={inspectDomain?.domain || ''}
-        group={inspectDomain?.group || null}
+        group={inspectDomain ? activeState.domains[inspectDomain.domain] || null : null}
         onDeleteDomain={handleDeleteSingleDomain}
         onToggleProtect={handleToggleProtect}
         isProtected={inspectDomain ? isDomainProtected(inspectDomain.domain, activeState.protectedDomains) : false}

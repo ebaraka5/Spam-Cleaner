@@ -1,12 +1,15 @@
 import addressparser from 'addressparser';
 
+/** Group name for messages whose sender address can't be parsed (not a real domain). */
+export const UNKNOWN_SENDER_DOMAIN = '(unknown sender)';
+
 /**
  * Extracts a normalized domain from an RFC 2822 sender string.
  * e.g. "Substack Newsletters <daily@updates.substack.com>" -> "substack.com" or "updates.substack.com"
  */
 export function extractDomain(senderString: string): { domain: string; email: string; name: string } {
   if (!senderString || typeof senderString !== 'string') {
-    return { domain: 'unknown-sender.com', email: 'unknown@sender.com', name: 'Unknown' };
+    return { domain: UNKNOWN_SENDER_DOMAIN, email: '', name: 'Unknown' };
   }
 
   try {
@@ -15,7 +18,7 @@ export function extractDomain(senderString: string): { domain: string; email: st
       const email = parsed[0].address.toLowerCase().trim();
       const name = parsed[0].name || email.split('@')[0];
       const parts = email.split('@');
-      const domain = parts.length > 1 ? parts[1].trim() : 'unknown-sender.com';
+      const domain = parts.length > 1 && parts[parts.length - 1].trim() ? parts[parts.length - 1].trim() : UNKNOWN_SENDER_DOMAIN;
       return { domain: domain.toLowerCase(), email, name };
     }
   } catch {
@@ -27,11 +30,11 @@ export function extractDomain(senderString: string): { domain: string; email: st
   if (emailMatch && emailMatch[1]) {
     const email = emailMatch[1].toLowerCase().trim();
     const parts = email.split('@');
-    const domain = parts.length > 1 ? parts[1].trim() : 'unknown-sender.com';
+    const domain = parts.length > 1 && parts[parts.length - 1].trim() ? parts[parts.length - 1].trim() : UNKNOWN_SENDER_DOMAIN;
     return { domain: domain.toLowerCase(), email, name: senderString.split('<')[0].trim() || domain };
   }
 
-  return { domain: 'unknown-sender.com', email: senderString, name: senderString };
+  return { domain: UNKNOWN_SENDER_DOMAIN, email: '', name: senderString };
 }
 
 type Category = 'newsletters' | 'promotions' | 'social' | 'notifications' | 'receipts' | 'finance' | 'other';

@@ -1,3 +1,4 @@
+import { postJson, deleteInChunks } from './proxy.ts';
 import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
 import { gmailScan, gmailDelete } from '../../shared/gmailApi.ts';
 
@@ -6,17 +7,6 @@ import { gmailScan, gmailDelete } from '../../shared/gmailApi.ts';
  * passes through our server. The server proxy is only used if the browser
  * cannot reach Google at all (network error, blocked request).
  */
-async function viaProxy<T>(path: string, token: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data as T;
-}
-
 const isNetworkError = (err: unknown) => err instanceof TypeError;
 
 export class GmailAdapter implements EmailProviderAdapter {
@@ -31,7 +21,10 @@ export class GmailAdapter implements EmailProviderAdapter {
       return await gmailScan(this.accessToken, cursor, queryFilter);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
-      return viaProxy<BatchScanResult>('/api/gmail/scan', this.accessToken, { cursor, queryFilter });
+      return postJson<BatchScanResult>('/api/gmail/scan', { cursor, queryFilter }, {
+        token: this.accessToken,
+        fallbackError: 'Scan failed',
+      });
     }
   }
 
@@ -41,7 +34,12 @@ export class GmailAdapter implements EmailProviderAdapter {
       return await gmailDelete(this.accessToken, messageIds, permanent);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
-      return viaProxy<DeleteResult>('/api/gmail/delete', this.accessToken, { messageIds, permanent });
+      return deleteInChunks(messageIds, (chunk) =>
+        postJson<DeleteResult>('/api/gmail/delete', { messageIds: chunk, permanent }, {
+          token: this.accessToken,
+          fallbackError: 'Delete failed',
+        })
+      );
     }
   }
 

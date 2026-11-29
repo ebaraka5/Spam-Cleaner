@@ -30,6 +30,7 @@ let cachedAccessToken: string | null = null;
 try {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(EMAIL_KEY);
+  localStorage.removeItem('ec_active_provider');
   cachedAccessToken = sessionStorage.getItem(TOKEN_KEY);
 } catch {
   // ignore
@@ -85,9 +86,14 @@ export const setStoredEmail = (email: string | null) => {
 let isSigningIn = false;
 let isCheckingRedirect = true;
 
+/**
+ * onAuthSuccess's third argument is true only for a sign-in the user just completed
+ * (returning from the redirect flow); it is false when an existing session is restored.
+ */
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthSuccess?: (user: User, token: string, isFreshSignIn: boolean) => void,
+  onAuthFailure?: () => void,
+  onRedirectError?: (message: string) => void
 ) => {
   isCheckingRedirect = true;
 
@@ -103,12 +109,20 @@ export const initAuth = (
           cachedAccessToken = credential.accessToken;
           setStoredToken(credential.accessToken);
           if (result.user.email) setStoredEmail(result.user.email);
-          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken);
+          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken, true);
         }
       }
     })
     .catch((err) => {
       console.warn('Redirect result check notice:', err);
+      const code = (err as { code?: string })?.code;
+      if (onRedirectError && code && code !== 'auth/no-auth-event') {
+        onRedirectError(
+          code === 'auth/unauthorized-domain'
+            ? 'This site\'s domain is not authorized in Firebase Authentication.'
+            : (err as Error).message || 'Google sign-in did not complete.'
+        );
+      }
     })
     .finally(() => {
       isCheckingRedirect = false;
@@ -116,7 +130,7 @@ export const initAuth = (
         const currentUser = auth.currentUser;
         const token = cachedAccessToken || getStoredToken();
         if (currentUser && token) {
-          if (onAuthSuccess) onAuthSuccess(currentUser, token);
+          if (onAuthSuccess) onAuthSuccess(currentUser, token, false);
         } else if (!currentUser && !token) {
           if (onAuthFailure) onAuthFailure();
         }
@@ -124,8 +138,10 @@ export const initAuth = (
     });
 
   return onAuthStateChanged(auth, async (user: User | null) => {
-    if (isCheckingRedirect) {
-      // Do not prematurely process auth state while getRedirectResult is in-flight
+    if (isCheckingRedirect || isSigningIn) {
+      // Do not process auth state while getRedirectResult or a popup sign-in is in flight:
+      // the cached token at that moment is the old one, and the sign-in flow itself
+      // hands the new token to the app.
       return;
     }
 
@@ -133,7 +149,7 @@ export const initAuth = (
       const token = cachedAccessToken || getStoredToken();
       if (token) {
         cachedAccessToken = token;
-        if (onAuthSuccess) onAuthSuccess(user, token);
+        if (onAuthSuccess) onAuthSuccess(user, token, false);
       }
     } else {
       const token = cachedAccessToken || getStoredToken();

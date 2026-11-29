@@ -31,6 +31,7 @@ interface DomainTableProps {
   onToggleSelect: (domain: string) => void;
   onSelectAll: (domains: string[]) => void;
   onClearSelection: () => void;
+  onDeselect: (domains: string[]) => void;
   onDeleteSingleDomain: (domain: string, group: DomainGroup) => void;
   onOpenDetails: (domain: string, group: DomainGroup) => void;
   protectedDomains: Set<string>;
@@ -44,6 +45,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
   onToggleSelect,
   onSelectAll,
   onClearSelection,
+  onDeselect,
   onDeleteSingleDomain,
   onOpenDetails,
   protectedDomains,
@@ -80,7 +82,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
           return item.isProtected;
         }
         if (activeCategory !== 'all') {
-          return item.group.category === activeCategory;
+          return (item.group.category || 'other') === activeCategory;
         }
 
         return true;
@@ -94,9 +96,11 @@ export const DomainTable: React.FC<DomainTableProps> = ({
       });
   }, [domainEntries, searchQuery, activeCategory, sortBy]);
 
+  // Protected domains can't be selected, so they don't count towards "all selected".
+  const selectableVisible = filteredDomains.filter((item) => !item.isProtected).map((item) => item.domain);
   const allVisibleSelected =
-    filteredDomains.length > 0 &&
-    filteredDomains.every((item) => selectedDomainNames.has(item.domain));
+    selectableVisible.length > 0 && selectableVisible.every((d) => selectedDomainNames.has(d));
+  const protectedCount = domainEntries.filter((item) => item.isProtected).length;
 
   const handleSelectBulkRecommended = () => {
     const promoAndNews = domainEntries
@@ -111,14 +115,12 @@ export const DomainTable: React.FC<DomainTableProps> = ({
     onSelectAll(promoAndNews);
   };
 
+  // Only affects the rows currently shown, so a search never clears selections elsewhere.
   const handleToggleSelectAllVisible = () => {
     if (allVisibleSelected) {
-      onClearSelection();
+      onDeselect(selectableVisible);
     } else {
-      const targetDomains = filteredDomains
-        .filter((item) => !item.isProtected)
-        .map((item) => item.domain);
-      onSelectAll(targetDomains);
+      onSelectAll(selectableVisible);
     }
   };
 
@@ -179,7 +181,9 @@ export const DomainTable: React.FC<DomainTableProps> = ({
             { id: 'social', label: 'Social' },
             { id: 'notifications', label: 'Notifications' },
             { id: 'receipts', label: 'Receipts / Safe' },
-            { id: 'protected', label: `Protected (${protectedDomains.size})` },
+            { id: 'finance', label: 'Finance' },
+            { id: 'other', label: 'Other' },
+            { id: 'protected', label: `Protected (${protectedCount})` },
           ].map((cat) => (
             <button
               key={cat.id}
@@ -202,14 +206,15 @@ export const DomainTable: React.FC<DomainTableProps> = ({
           <button
             type="button"
             onClick={handleToggleSelectAllVisible}
-            className="flex items-center gap-1.5 font-medium hover:text-slate-900 dark:hover:text-white"
+            disabled={selectableVisible.length === 0}
+            className="flex items-center gap-1.5 font-medium hover:text-slate-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {allVisibleSelected ? (
               <CheckSquare className="w-4 h-4 text-indigo-600" />
             ) : (
               <Square className="w-4 h-4 text-slate-400" />
             )}
-            <span>Select Visible ({filteredDomains.length})</span>
+            <span>Select Visible ({selectableVisible.length})</span>
           </button>
           {selectedDomainNames.size > 0 && (
             <span className="ml-3 px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 font-semibold">

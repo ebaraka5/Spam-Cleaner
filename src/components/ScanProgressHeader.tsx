@@ -45,6 +45,13 @@ interface ScanProgressHeaderProps {
   recentPreviews: MessagePreview[];
 }
 
+const formatPreviewDate = (value: string) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value || 'Unknown date'
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
 const GMAIL_SCOPES = [
   { value: 'in:inbox', label: 'All Inbox Tabs (Primary + Promo + Social + Updates)' },
   { value: 'in:inbox category:primary', label: 'Primary Inbox Only (Personal & Direct)' },
@@ -261,9 +268,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             {/* Auto Scan Toggle */}
             <button
               type="button"
-              disabled={isScanning && !isAutoScanning}
+              disabled={(isScanning && !isAutoScanning) || (!isAutoScanning && batchNumber > 0 && !hasMoreBatches)}
               onClick={onToggleAutoScan}
-              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl font-semibold text-xs transition border flex items-center justify-center gap-2 cursor-pointer ${
+              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl font-semibold text-xs transition border flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 isAutoScanning
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400'
                   : 'bg-indigo-600/60 hover:bg-indigo-600 text-white border-indigo-500/50'
@@ -289,7 +296,8 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
                 disabled={isScanning}
                 onClick={onResetScan}
                 title="Reset analysis"
-                className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+                aria-label="Reset analysis"
+                className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <RotateCw className="w-4 h-4" />
               </button>
@@ -299,7 +307,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
 
         {/* Gmail Folder / Scope Selector & Live Preview Toggle */}
         <div className="pt-3 border-t border-slate-700/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto min-w-0">
             <span className="text-slate-300 font-medium flex items-center gap-1.5">
               <Filter className="w-3.5 h-3.5 text-indigo-400" />
               Scan Scope:
@@ -310,7 +318,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
                 onChange={(e) => onQueryFilterChange(e.target.value)}
                 disabled={isScanning}
                 aria-label="Scan scope"
-                className="max-w-full bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
+                className="w-full sm:w-auto max-w-full bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
               >
                 {scopeOptions.map((o) => (
                   <option key={o.value} value={o.value}>
@@ -358,7 +366,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
                     </span>
                     <span className="text-[10px] text-slate-400 shrink-0 font-mono flex items-center gap-1">
                       <Clock className="w-2.5 h-2.5" />
-                      {new Date(preview.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      {formatPreviewDate(preview.date)}
                     </span>
                   </div>
                   <p className="text-slate-300 truncate font-medium text-[11px]">

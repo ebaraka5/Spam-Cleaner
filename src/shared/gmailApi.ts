@@ -96,6 +96,8 @@ export async function gmailDelete(token: string, messageIds: string[], permanent
 
     if (!res.ok) {
       const err = await readApiError(res, `Gmail ${permanent ? 'delete' : 'trash'} failed (${res.status})`);
+      // Expired token: nothing in this chunk was touched; let the app ask the user to reconnect.
+      if (res.status === 401 && done === 0) throw err;
       if (permanent && res.status === 403) {
         err.message =
           'Permanent delete needs full Gmail access. Disconnect and sign in with Google again to grant it, or use Move to Trash.';

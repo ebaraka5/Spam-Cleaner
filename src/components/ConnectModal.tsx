@@ -59,7 +59,19 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     if (provider === 'microsoft') setActiveTab('microsoft');
     else if (provider === 'yahoo') setActiveTab('yahoo');
     else setActiveTab('google');
-  }, [provider]);
+  }, [provider, isOpen]);
+
+  // Don't show a stale error from a previous attempt, and never keep a password around.
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setLoading(false);
+    } else {
+      setYahooPass('');
+      setGoogleTokenManual('');
+      setMsToken('');
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -89,7 +101,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       const errorObj = err as { code?: string; message?: string };
       console.error('Google Sign-in failed:', errorObj);
       if (errorObj.code === 'auth/unauthorized-domain' || (errorObj.message && errorObj.message.includes('unauthorized-domain'))) {
-        setError(`auth/unauthorized-domain: This hosting domain (${currentHostname || 'your Render/Netlify domain'}) has not been authorized in Firebase Authentication.`);
+        setError(`auth/unauthorized-domain: This hosting domain (${currentHostname || 'your hosting domain'}) has not been authorized in Firebase Authentication.`);
       } else if (errorObj.code === 'auth/popup-closed-by-user' || (errorObj.message && errorObj.message.includes('popup-closed-by-user'))) {
         setError(`auth/popup-closed-by-user: The sign-in popup was automatically closed or blocked by your browser before authentication finished.`);
       } else {
@@ -106,7 +118,6 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     try {
       try {
         sessionStorage.setItem('ec_active_provider', 'google');
-        localStorage.setItem('ec_active_provider', 'google');
       } catch {}
       await googleSignInRedirect();
     } catch (err: unknown) {
@@ -126,7 +137,6 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     setStoredToken(token);
     try {
       sessionStorage.setItem('ec_active_provider', 'google');
-      localStorage.setItem('ec_active_provider', 'google');
     } catch {}
     onConnectGoogle(token, { email: 'Connected Google Account' });
     onClose();
@@ -150,7 +160,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     }
     onConnectYahoo({
       user: yahooUser.trim(),
-      pass: yahooPass.trim(),
+      // App passwords are often shown in groups ("abcd efgh ..."); the spaces aren't part of it.
+      pass: yahooPass.replace(/\s+/g, ''),
       host: customHost,
       port: IMAP_PORT,
     });

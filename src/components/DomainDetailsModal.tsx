@@ -67,7 +67,11 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 text-center">
               <span className="block text-xs text-slate-500 dark:text-slate-400">Est. Storage</span>
               <span className="text-lg font-bold text-slate-900 dark:text-white">
-                {group.estimatedSizeKb ? `${Math.round(group.estimatedSizeKb / 1024 * 10) / 10} MB` : 'N/A'}
+                {group.estimatedSizeKb
+                  ? group.estimatedSizeKb >= 102
+                    ? `${(group.estimatedSizeKb / 1024).toFixed(1)} MB`
+                    : `${Math.round(group.estimatedSizeKb)} KB`
+                  : 'N/A'}
               </span>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 text-center">
@@ -112,7 +116,7 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
           )}
 
           {/* Last Received Date */}
-          {group.lastDate && (
+          {group.lastDate && !Number.isNaN(new Date(group.lastDate).getTime()) && (
             <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Calendar className="w-3.5 h-3.5" />
               <span>Last received: {new Date(group.lastDate).toLocaleDateString(undefined, { dateStyle: 'medium' })}</span>
