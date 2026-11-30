@@ -36,7 +36,9 @@ export class YahooImapAdapter implements EmailProviderAdapter {
         '/api/imap/delete',
         { ...this.creds, messageIds: chunk, permanent },
         { fallbackError: 'IMAP delete failed.', notJsonError: BACKEND_REQUIRED }
-      )
+      ),
+      // 500 per request: one IMAP group, comfortably inside a serverless function's time limit.
+      500
     );
   }
 

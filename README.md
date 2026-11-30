@@ -90,7 +90,7 @@ Most email accounts accumulate tens of thousands of marketing emails, newsletter
 ### 3. Yahoo Mail
 - **Protocol**: Secure IMAP over SSL (Port 993) powered by `imapflow`.
 - **Authentication**: Yahoo Email + **16-Character App Password** (generated under Yahoo Account Security).
-- **Execution**: Handled via the Express backend server (`/api/imap/scan` and `/api/imap/delete`). Paging uses UIDs, so deleting mail between batches never causes messages to be skipped.
+- **Execution**: IMAP needs server-side code (browsers can't open IMAP connections). It runs either in the Express server (`server.ts`) or, on Netlify, as Netlify Functions (`netlify/functions`); both use the same code in `server-lib/imap.ts`. Paging uses UIDs, so deleting mail between batches never causes messages to be skipped. On Netlify each request stops starting new work after ~6.5 s to stay inside the function time limit, and the next batch resumes exactly where it stopped.
 - **Allowed servers**: The backend only connects to a fixed list of well-known IMAP servers on port 993 (see `src/shared/imapHosts.ts`). Arbitrary hosts are refused so the server can't be used to reach other machines.
 
 ### 4. Sample Demo Sandbox
@@ -231,7 +231,7 @@ NODE_ENV=development
 
 The server listens on `$PORT` (set automatically by Render, Railway and Fly.io) and falls back to `3000`.
 
-> **Static hosting (Netlify):** `netlify.toml` builds and serves the front end. Gmail, Outlook and the demo work fully there, because the browser talks to Google and Microsoft directly. **Yahoo/IMAP needs the Node.js server** (browsers can't open IMAP connections), so for IMAP support deploy the full app to a Node host such as Render; on a static host the app shows a clear message instead.
+> **Netlify:** `netlify.toml` builds the front end and deploys the Yahoo/IMAP routes (`/api/imap/scan`, `/api/imap/delete`, `/api/health`) as Netlify Functions, with Netlify's built-in per-IP rate limiting (60 requests/minute). Everything works on Netlify, with no separate server. On a purely static host with no server or functions (e.g. GitHub Pages), Gmail, Outlook and the demo still work and the Yahoo tab explains that it isn't available.
 
 Firebase credentials are pre-configured in `firebase-applet-config.json` for client-side authentication.
 
@@ -260,6 +260,8 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 ├── metadata.json                    # App metadata and capabilities
 ├── package.json                     # Dependencies, engines, and scripts
 ├── server.ts                        # Express server (IMAP + Gmail/Graph fallback proxies)
+├── server-lib/imap.ts               # Yahoo/IMAP scan & delete, shared by server.ts and Netlify Functions
+├── netlify/functions/               # Netlify Functions: /api/imap/scan, /api/imap/delete, /api/health
 ├── src/
 │   ├── App.tsx                      # Primary application component & state machine
 │   ├── main.tsx                     # React 19 DOM mounting entry point

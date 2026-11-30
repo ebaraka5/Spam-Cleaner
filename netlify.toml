@@ -2,14 +2,19 @@
   command = "npm run build"
   publish = "dist"
 
+# Yahoo / IMAP runs as Netlify Functions (netlify/functions). They use the same code as the
+# Node server (server-lib/imap.ts) and claim /api/imap/* and /api/health via their config.
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
 
-# Netlify serves the static front end only. Gmail, Outlook and the demo work fully
-# (the browser calls Google/Microsoft directly). Yahoo/IMAP needs the Node server
-# (server.ts), so deploy it to a Node host such as Render for IMAP support.
+# Gmail, Outlook and the demo run in the browser (it calls Google/Microsoft directly);
+# Yahoo/IMAP is served by the functions above.
 [[headers]]
   for = "/*"
   [headers.values]

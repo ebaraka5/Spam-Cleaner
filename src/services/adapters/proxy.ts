@@ -45,14 +45,15 @@ export async function postJson<T>(
 /** Sends a large delete in chunks and merges the results. Stops at the first hard error. */
 export async function deleteInChunks(
   messageIds: string[],
-  run: (chunk: string[]) => Promise<DeleteResult>
+  run: (chunk: string[]) => Promise<DeleteResult>,
+  chunkSize: number = PROXY_DELETE_CHUNK
 ): Promise<DeleteResult> {
   let count = 0;
   const failedIds: string[] = [];
   let error: string | undefined;
 
-  for (let i = 0; i < messageIds.length; i += PROXY_DELETE_CHUNK) {
-    const chunk = messageIds.slice(i, i + PROXY_DELETE_CHUNK);
+  for (let i = 0; i < messageIds.length; i += chunkSize) {
+    const chunk = messageIds.slice(i, i + chunkSize);
     let result: DeleteResult;
     try {
       result = await run(chunk);
