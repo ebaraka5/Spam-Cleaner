@@ -30,6 +30,12 @@ import { YahooImapAdapter } from './services/adapters/YahooImapAdapter.ts';
 import { DemoAdapter } from './services/adapters/DemoAdapter.ts';
 import { initAuth, logout as googleLogout, getStoredToken, setStoredToken, getStoredEmail, setStoredEmail } from './services/firebaseAuth.ts';
 import { triggerPurgeConfetti } from './utils/confetti.ts';
+import {
+  restoreMicrosoftSession,
+  getMicrosoftAccessToken,
+  microsoftSignOut,
+  describeMicrosoftSignInError,
+} from './services/microsoftAuth.ts';
 import { isDomainProtected, findProtectingRule, loadProtectedDomains, saveProtectedDomains } from './utils/protection.ts';
 
 import { Header } from './components/Header.tsx';
@@ -193,6 +199,9 @@ export default function App() {
     const currentToken = accountsRef.current[provider].accessToken;
     if (failedToken && currentToken && currentToken !== failedToken) return;
     if (provider === 'google') setStoredToken(null);
+    if (provider === 'microsoft' && accountsRef.current.microsoft.authMethod === 'msal') {
+      microsoftSignOut().catch(() => {});
+    }
     autoScanRef.current = false;
     const disconnected: EmailAccount = {
       ...accountsRef.current[provider],
@@ -224,8 +233,11 @@ export default function App() {
       }
       case 'microsoft': {
         const token = tokenOverride || accountsRef.current.microsoft.accessToken;
-        if (!token) throw new Error('Microsoft account not connected. Please provide an access token.');
-        return new MicrosoftGraphAdapter(token);
+        if (!token) throw new Error('Microsoft account not connected. Please sign in with Microsoft.');
+        // Signed in with Microsoft: let MSAL hand out a fresh token for every request.
+        return accountsRef.current.microsoft.authMethod === 'msal'
+          ? new MicrosoftGraphAdapter(token, getMicrosoftAccessToken)
+          : new MicrosoftGraphAdapter(token);
       }
       case 'yahoo': {
         const creds = accountsRef.current.yahoo.imapConfig;
@@ -478,6 +490,56 @@ export default function App() {
       }
     };
   }, [scanBatch, showToast, resetProviderResults]);
+
+  // Microsoft (MSAL): finish a redirect sign-in, or restore this tab's session after a reload.
+  const handleConnectMicrosoftRef = useRef<typeof handleConnectMicrosoft | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    restoreMicrosoftSession()
+      .then((restored) => {
+        if (cancelled || !restored) return;
+        const { session, fresh } = restored;
+        if (fresh) {
+          handleConnectMicrosoftRef.current?.(session.accessToken, session.email, {
+            viaMicrosoftSignIn: true,
+            name: session.name,
+          });
+          return;
+        }
+        const account: EmailAccount = {
+          id: 'microsoft',
+          provider: 'microsoft',
+          email: session.email,
+          name: session.name,
+          isConnected: true,
+          accessToken: session.accessToken,
+          authMethod: 'msal',
+        };
+        accountsRef.current = { ...accountsRef.current, microsoft: account };
+        setAccounts((prev) => ({ ...prev, microsoft: account }));
+        let savedProvider: string | null = null;
+        try {
+          savedProvider = sessionStorage.getItem('ec_active_provider');
+        } catch {
+          // ignore
+        }
+        if (savedProvider === 'microsoft') {
+          setCurrentProvider('microsoft');
+          currentProviderRef.current = 'microsoft';
+          if (statesRef.current.microsoft.totalScanned === 0) {
+            scanBatch(null, queryFiltersRef.current.microsoft, 'microsoft', session.accessToken);
+          }
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          showToast('Microsoft Sign-in Failed', describeMicrosoftSignInError(err), 'error');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanBatch, showToast]);
 
   // Auto scan continuously in 500-batch increments until done or cancelled
   const handleToggleAutoScan = async () => {
@@ -798,7 +860,11 @@ export default function App() {
     }
   };
 
-  const handleConnectMicrosoft = (token: string, email: string) => {
+  const handleConnectMicrosoft = (
+    token: string,
+    email: string,
+    options: { viaMicrosoftSignIn?: boolean; name?: string } = {}
+  ) => {
     resetProviderResults('microsoft');
     try {
       sessionStorage.setItem('ec_active_provider', 'microsoft');
@@ -810,8 +876,10 @@ export default function App() {
       id: 'microsoft',
       provider: 'microsoft',
       email,
+      name: options.name,
       isConnected: true,
       accessToken: token,
+      authMethod: options.viaMicrosoftSignIn ? 'msal' : 'token',
     };
 
     setAccounts((prev) => ({
@@ -824,9 +892,11 @@ export default function App() {
     currentProviderRef.current = 'microsoft';
     setSelectedDomainNames(new Set());
 
-    showToast('Microsoft Connected', `Connected as ${email}. Scanning...`, 'success');
+    showToast('Microsoft Connected', `Signed in as ${email}. Scanning...`, 'success');
     scanWhenIdle('microsoft', token);
   };
+
+  handleConnectMicrosoftRef.current = handleConnectMicrosoft;
 
   const handleConnectYahoo = (creds: { user: string; pass: string; host?: string; port?: number }) => {
     resetProviderResults('yahoo');
@@ -862,6 +932,9 @@ export default function App() {
     // Forget this account's scan results so nothing can be purged against a different account later.
     setIsAutoScanning(false);
     resetProviderResults(provider);
+    if (provider === 'microsoft') {
+      await microsoftSignOut().catch(() => {});
+    }
     if (provider === 'google') {
       await googleLogout();
       hasAutoScannedRef.current.google = false;

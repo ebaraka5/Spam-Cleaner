@@ -6,9 +6,18 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        // auth-redirect.html relays Microsoft sign-in responses back to the app.
+        input: {
+          main: path.resolve(import.meta.dirname, 'index.html'),
+          authRedirect: path.resolve(import.meta.dirname, 'auth-redirect.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

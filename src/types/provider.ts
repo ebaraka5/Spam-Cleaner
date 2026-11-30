@@ -48,6 +48,8 @@ export interface EmailAccount {
   avatarUrl?: string;
   isConnected: boolean;
   accessToken?: string;
+  /** Outlook only: 'msal' = "Sign in with Microsoft" (token renewed automatically), 'token' = pasted token. */
+  authMethod?: 'msal' | 'token';
   imapConfig?: {
     user: string;
     pass: string;

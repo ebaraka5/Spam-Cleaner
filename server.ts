@@ -19,9 +19,11 @@ const IMAP_BATCH = 500;
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
-// Basic hardening headers. Framing is blocked so the purge buttons can't be click-jacked.
+// Basic hardening headers. Other sites can't frame the app, so the purge buttons can't be click-jacked.
 app.use((_req: Request, res: Response, next: NextFunction) => {
-  res.setHeader('X-Frame-Options', 'DENY');
+  // SAMEORIGIN, not DENY: Microsoft sign-in renews tokens in a hidden same-site frame.
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();

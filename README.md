@@ -83,8 +83,8 @@ Most email accounts accumulate tens of thousands of marketing emails, newsletter
 - **Google verification**: `https://mail.google.com/` is a *restricted* scope. Until the OAuth app passes Google's verification (including a third-party security assessment), users see an "unverified app" warning and the app is limited to 100 users. Plan for this before a public launch.
 
 ### 2. Microsoft Outlook / 365
-- **Authentication**: Microsoft Graph API OAuth 2.0 access token.
-- **Fast 30-Second Token**: Generate an access token instantly via [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) (`Mail.ReadWrite` permission).
+- **Authentication**: **Sign in with Microsoft** (MSAL, pop-up or full-page redirect; tokens renew automatically). Requires a one-time, free Azure app registration: see [docs/microsoft-sign-in-setup.md](docs/microsoft-sign-in-setup.md). A pasted Microsoft Graph access token still works as a fallback.
+- **Fallback (no Azure setup)**: paste an access token from [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) after consenting to `Mail.ReadWrite`. These expire after about an hour.
 - **Batch Processing**: Moves emails to Deleted Items (or permanently deletes them) with Graph's `$batch` endpoint, 20 per call. Each response is checked individually, throttled requests are retried, and any failures are reported instead of being counted as deleted.
 
 ### 3. Yahoo Mail
@@ -246,7 +246,7 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 - **Safe-sender detection**: Banks, payment providers, receipts and account-security senders are flagged as *Important*, are never included by "Select Marketing & Social", and trigger a warning in the confirmation dialog.
 - **Token handling**: The Google access token is kept in `sessionStorage` only (cleared when the tab closes) and is sent straight to Google from the browser.
 - **Rate limiting**: The API is rate limited per IP, with a stricter limit on IMAP logins.
-- **Security headers**: Pages are served with `X-Frame-Options: DENY` (prevents click-jacking of the purge buttons), `nosniff` and a strict referrer policy. Note this also stops the app from being shown inside an iframe-based preview.
+- **Security headers**: Pages are served with `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'` (other sites can't frame the app, preventing click-jacking of the purge buttons; same-site framing is allowed for Microsoft's silent token renewal), `nosniff` and a strict referrer policy. Note this also stops the app from being shown inside an iframe-based preview.
 - **Session expiry**: Google and Microsoft access tokens expire after about an hour. When that happens the app clears the token and asks you to reconnect.
 
 ---

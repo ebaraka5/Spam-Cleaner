@@ -19,13 +19,19 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { ALLOWED_IMAP_HOSTS, DEFAULT_IMAP_HOST, IMAP_PORT } from '../shared/imapHosts.ts';
 import { graphVerifyToken, normalizeGraphToken } from '../shared/graphApi.ts';
 import { MS_MOCK_TOKEN } from '../services/adapters/MicrosoftGraphAdapter.ts';
+import {
+  isMicrosoftSignInConfigured,
+  microsoftSignInPopup,
+  microsoftSignInRedirect,
+  describeMicrosoftSignInError,
+} from '../services/microsoftAuth.ts';
 
 interface ConnectModalProps {
   isOpen: boolean;
   onClose: () => void;
   provider: ProviderType;
   onConnectGoogle: (token: string, user: { email: string; name?: string }) => void;
-  onConnectMicrosoft: (token: string, email: string) => void;
+  onConnectMicrosoft: (token: string, email: string, options?: { viaMicrosoftSignIn?: boolean; name?: string }) => void;
   onConnectYahoo: (creds: { user: string; pass: string; host?: string; port?: number }) => void;
 }
 
@@ -48,6 +54,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   const [showManualGoogleToken, setShowManualGoogleToken] = useState(false);
 
   // Microsoft state
+  const msSignInAvailable = isMicrosoftSignInConfigured();
+  const [showMsTokenForm, setShowMsTokenForm] = useState(!msSignInAvailable);
   const [msToken, setMsToken] = useState('');
   const [msEmail, setMsEmail] = useState('');
 
@@ -142,6 +150,36 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     } catch {}
     onConnectGoogle(token, { email: 'Connected Google Account' });
     onClose();
+  };
+
+  const handleMicrosoftSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const session = await microsoftSignInPopup();
+      if (session) {
+        onConnectMicrosoft(session.accessToken, session.email, { viaMicrosoftSignIn: true, name: session.name });
+        onClose();
+      }
+    } catch (err) {
+      setError(describeMicrosoftSignInError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMicrosoftRedirectSignIn = async () => {
+    setRedirecting(true);
+    setError(null);
+    try {
+      try {
+        sessionStorage.setItem('ec_active_provider', 'microsoft');
+      } catch {}
+      await microsoftSignInRedirect();
+    } catch (err) {
+      setError(describeMicrosoftSignInError(err));
+      setRedirecting(false);
+    }
   };
 
   const handleMicrosoftConnect = async (e: React.FormEvent) => {
@@ -464,6 +502,56 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
           {/* MICROSOFT PROVIDER */}
           {activeTab === 'microsoft' && (
+            <div className="space-y-4">
+              {msSignInAvailable ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Works with Outlook.com, Hotmail, Live and Microsoft 365 work or school accounts. You'll be asked to
+                    let Email Cleaner read and manage your mail.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleMicrosoftSignIn}
+                    disabled={loading || redirecting}
+                    className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-sm transition shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 21 21" aria-hidden="true">
+                      <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                      <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                      <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                      <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                    </svg>
+                    <span>{loading ? 'Waiting for Microsoft...' : 'Sign in with Microsoft'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleMicrosoftRedirectSignIn}
+                    disabled={loading || redirecting}
+                    className="w-full text-xs text-sky-700 dark:text-sky-400 hover:underline cursor-pointer disabled:opacity-60"
+                  >
+                    {redirecting ? 'Redirecting to Microsoft...' : 'Pop-up blocked? Sign in with a full-page redirect instead'}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+                  <strong>"Sign in with Microsoft" isn't set up on this site yet.</strong> Until it is, you can connect by
+                  pasting an access token below. (Site owner: see <code>docs/microsoft-sign-in-setup.md</code>.)
+                </div>
+              )}
+
+              {msSignInAvailable && (
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowMsTokenForm(!showMsTokenForm)}
+                    className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium cursor-pointer"
+                  >
+                    {showMsTokenForm ? '− Hide manual access token entry' : '+ Advanced: paste an access token instead'}
+                  </button>
+                </div>
+              )}
+
+              {showMsTokenForm && (
             <form onSubmit={handleMicrosoftConnect} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 text-xs text-sky-800 dark:text-sky-300 space-y-2">
                 <div className="font-semibold flex items-center justify-between">
@@ -541,6 +629,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                 {loading ? 'Checking token with Microsoft...' : 'Connect Microsoft Inbox'}
               </button>
             </form>
+              )}
+            </div>
           )}
 
           {/* YAHOO / IMAP PROVIDER */}

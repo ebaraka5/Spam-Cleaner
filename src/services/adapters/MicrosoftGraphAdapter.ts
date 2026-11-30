@@ -1,6 +1,7 @@
 import { postJson, deleteInChunks } from './proxy.ts';
 import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
 import { graphScan, graphDelete } from '../../shared/graphApi.ts';
+import { ApiError } from '../../shared/aggregate.ts';
 
 export const MS_MOCK_TOKEN = 'mock_ms_graph_token_demo_mode';
 
@@ -13,9 +14,25 @@ const isNetworkError = (err: unknown) => err instanceof TypeError;
 
 export class MicrosoftGraphAdapter implements EmailProviderAdapter {
   private accessToken: string;
+  private tokenProvider?: () => Promise<string | null>;
 
-  constructor(accessToken: string) {
+  /**
+   * @param tokenProvider For "Sign in with Microsoft": returns a current token (renewed
+   * silently by MSAL), or null when the user must sign in again.
+   */
+  constructor(accessToken: string, tokenProvider?: () => Promise<string | null>) {
     this.accessToken = accessToken;
+    this.tokenProvider = tokenProvider;
+  }
+
+  private async token(): Promise<string> {
+    if (!this.tokenProvider) return this.accessToken;
+    const fresh = await this.tokenProvider();
+    if (!fresh) {
+      throw new ApiError('Your Microsoft sign-in has expired. Please sign in with Microsoft again.', 401);
+    }
+    this.accessToken = fresh;
+    return fresh;
   }
 
   async scanBatch(cursor?: string, queryFilter?: string): Promise<BatchScanResult> {
@@ -55,8 +72,9 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
       };
     }
 
+    const token = await this.token();
     try {
-      return await graphScan(this.accessToken, cursor, queryFilter);
+      return await graphScan(token, cursor, queryFilter);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
       return postJson<BatchScanResult>('/api/graph/scan', { cursor, queryFilter }, {
@@ -71,8 +89,9 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
     if (this.accessToken === MS_MOCK_TOKEN) {
       return { success: true, count: messageIds.length };
     }
+    const token = await this.token();
     try {
-      return await graphDelete(this.accessToken, messageIds, permanent);
+      return await graphDelete(token, messageIds, permanent);
     } catch (err) {
       if (!isNetworkError(err)) throw err;
       return deleteInChunks(messageIds, (chunk) =>
