@@ -304,6 +304,20 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 | `npm run start` | Runs the production bundled server with `node server.js` |
 | `npm run lint` | Runs TypeScript type checking with `tsc --noEmit` |
 | `npm run clean` | Cleans previous build artifacts (`dist` and `server.js`) |
+| `npm test` | Unit tests (Node's built-in runner): Gmail/Graph logic, retries, chunking, categories, protection, demo |
+| `npm run test:e2e` | Browser tests with Playwright, run after `npm run build` (see below) |
+
+### Tests
+
+- **Unit tests** (`tests/unit`): run in about 2 seconds, with Gmail and Microsoft Graph simulated.
+- **End-to-end tests** (`tests/e2e`): Playwright drives the built app. Gmail, Microsoft Graph and Microsoft's sign-in pages are simulated in the browser; Yahoo/IMAP runs the real server code against a fake IMAP server (`tests/e2e/fixtures/imap-server.cjs`), and a Netlify-style static copy checks the no-server behaviour. They also run an automated accessibility check (axe) on every screen in light and dark mode. Nothing touches a real mailbox.
+- **CI**: `.github/workflows/ci.yml` runs type checking, the build, and both test suites on every pull request and push to `main`.
+
+```bash
+npm run build && npm test && npm run test:e2e
+```
+
+The IMAP test hook (`EMAIL_CLEANER_TEST_IMAP_SERVER`) is honoured only when `NODE_ENV=test`, so it can't be switched on in a production deployment.
 
 ---
 
