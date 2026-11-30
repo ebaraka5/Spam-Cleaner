@@ -171,7 +171,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
 
         {/* Category Filter Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs no-scrollbar">
-          <span className="text-slate-400 font-medium mr-1 flex items-center gap-1">
+          <span className="text-slate-500 dark:text-slate-400 font-medium mr-1 flex items-center gap-1">
             <Filter className="w-3 h-3" /> Filter:
           </span>
           {[
@@ -241,7 +241,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
             <Inbox className="w-6 h-6" />
           </div>
           <div>
-            <h4 className="text-sm font-semibold text-slate-900 dark:text-white">No Domains Found</h4>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">No Domains Found</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {searchQuery ? 'Try clearing your search query or filter.' : 'Scan a batch of emails to see sender domains.'}
             </p>
@@ -272,6 +272,9 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                 <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                   <button
                     type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    aria-label={isProtected ? `${domain} is protected` : `Select ${domain}`}
                     disabled={isProtected}
                     onClick={() => onToggleSelect(domain)}
                     className="shrink-0 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-30 disabled:cursor-not-allowed"
@@ -329,7 +332,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                     <span className="font-bold text-slate-900 dark:text-white text-xs">
                       {group.count.toLocaleString()}
                     </span>
-                    <span className="hidden sm:inline text-slate-400 ml-1 text-[11px]">emails</span>
+                    <span className="hidden sm:inline text-slate-500 dark:text-slate-400 ml-1 text-[11px]">emails</span>
                     <div className="hidden sm:block w-16 h-1 bg-slate-100 dark:bg-slate-800 rounded-full mt-1 ml-auto overflow-hidden">
                       <div
                         className="h-full bg-indigo-500 rounded-full"
@@ -344,6 +347,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                   <button
                     type="button"
                     title="View sample emails"
+                    aria-label={`View sample emails from ${domain}`}
                     onClick={() => onOpenDetails(domain, group)}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                   >
@@ -353,6 +357,8 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                   <button
                     type="button"
                     title={isProtected ? 'Unprotect domain' : 'Shield domain from deletion'}
+                    aria-label={isProtected ? `Unprotect ${domain}` : `Protect ${domain} from deletion`}
+                    aria-pressed={isProtected}
                     onClick={() => onToggleProtect(domain)}
                     className={`p-1.5 rounded-lg transition ${
                       isProtected
@@ -367,6 +373,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                     type="button"
                     disabled={isProtected}
                     title={isProtected ? 'Domain is protected' : `Purge all ${group.count} emails from ${domain}`}
+                    aria-label={isProtected ? `${domain} is protected` : `Delete ${group.count} emails from ${domain}`}
                     onClick={() => onDeleteSingleDomain(domain, group)}
                     className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition disabled:opacity-30 disabled:cursor-not-allowed"
                   >

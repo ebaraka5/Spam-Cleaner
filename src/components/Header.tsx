@@ -54,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({
                       {currentAccount.email}
                     </span>
                   </div>
-                  <span className="hidden sm:block text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  <span className="hidden sm:block text-[10px] text-emerald-700 dark:text-emerald-400 font-medium">
                     {currentAccount.name ? `${currentAccount.name} • Active` : 'Connected & Active'}
                   </span>
                 </div>

@@ -16,6 +16,7 @@ import {
 import type { ProviderType } from '../types/provider.ts';
 import { googleSignIn, googleSignInRedirect, setStoredToken } from '../services/firebaseAuth.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { useDialog } from '../utils/useDialog.ts';
 import { ALLOWED_IMAP_HOSTS, DEFAULT_IMAP_HOST, IMAP_PORT } from '../shared/imapHosts.ts';
 import { graphVerifyToken, normalizeGraphToken } from '../shared/graphApi.ts';
 import { MS_MOCK_TOKEN } from '../services/adapters/MicrosoftGraphAdapter.ts';
@@ -33,6 +34,8 @@ interface ConnectModalProps {
   onConnectGoogle: (token: string, user: { email: string; name?: string }) => void;
   onConnectMicrosoft: (token: string, email: string, options?: { viaMicrosoftSignIn?: boolean; name?: string }) => void;
   onConnectYahoo: (creds: { user: string; pass: string; host?: string; port?: number }) => void;
+  /** False when the site runs without its Node server (static hosting): IMAP can't work. */
+  imapAvailable?: boolean | null;
 }
 
 export const ConnectModal: React.FC<ConnectModalProps> = ({
@@ -42,6 +45,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   onConnectGoogle,
   onConnectMicrosoft,
   onConnectYahoo,
+  imapAvailable,
 }) => {
   const [activeTab, setActiveTab] = useState<'google' | 'microsoft' | 'yahoo'>('google');
   const [loading, setLoading] = useState(false);
@@ -82,6 +86,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       setMsToken('');
     }
   }, [isOpen]);
+
+  const dialogProps = useDialog(isOpen, onClose, { canClose: !redirecting, labelledBy: 'connect-title' });
 
   if (!isOpen) return null;
 
@@ -235,7 +241,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div {...dialogProps} className="relative w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 focus:outline-none">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">
           <div className="flex items-center gap-2.5">
@@ -243,15 +249,17 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               <Mail className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+              <h2 id="connect-title" className="text-lg font-semibold text-slate-900 dark:text-white">
                 Connect Email Account
-              </h3>
+              </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Choose a provider to analyze inboxes in 500-batch increments
               </p>
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
           >
@@ -267,7 +275,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'google'
                 ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <svg className="w-3.5 h-3.5" viewBox="0 0 48 48">
@@ -284,8 +292,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             onClick={() => setActiveTab('microsoft')}
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'microsoft'
-                ? 'border-sky-600 text-sky-600 dark:border-sky-400 dark:text-sky-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'border-sky-600 text-sky-700 dark:border-sky-400 dark:text-sky-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <div className="w-3.5 h-3.5 rounded-xs bg-sky-600 text-white font-bold text-[9px] flex items-center justify-center">
@@ -300,7 +308,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'yahoo'
                 ? 'border-purple-600 text-purple-600 dark:border-purple-400 dark:text-purple-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <div className="w-3.5 h-3.5 rounded-xs bg-purple-600 text-white font-bold text-[9px] flex items-center justify-center">
@@ -634,7 +642,17 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
           )}
 
           {/* YAHOO / IMAP PROVIDER */}
-          {activeTab === 'yahoo' && (
+          {activeTab === 'yahoo' && imapAvailable === false && (
+            <div role="note" className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+              <p className="font-semibold">Yahoo Mail isn't available on this version of the site.</p>
+              <p>
+                Yahoo connects over IMAP, which needs the Email Cleaner server, and this copy of the site is running without
+                it. Nothing you type here would be sent anywhere, so the form is hidden. Gmail and Outlook work normally.
+              </p>
+            </div>
+          )}
+
+          {activeTab === 'yahoo' && imapAvailable !== false && (
             <form onSubmit={handleYahooConnect} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-100 dark:border-purple-900/40 text-xs text-purple-800 dark:text-purple-300 space-y-1.5">
                 <p className="font-semibold flex items-center gap-1.5">

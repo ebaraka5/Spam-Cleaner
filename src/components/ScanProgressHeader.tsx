@@ -29,6 +29,7 @@ interface ScanProgressHeaderProps {
   totalDomainsCount: number;
   totalCleanedCount: number;
   reclaimedStorageMb: number;
+  pendingStorageMb: number;
   currentCursor: string | null;
   batchNumber: number;
   isScanning: boolean;
@@ -80,6 +81,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   totalDomainsCount,
   totalCleanedCount,
   reclaimedStorageMb,
+  pendingStorageMb,
   currentCursor,
   batchNumber,
   isScanning,
@@ -114,9 +116,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
               {totalScanned.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">emails</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">emails</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
             <span>
               {batchNumber > 0 ? `Batch #${batchNumber} (500 increments)` : 'Ready to analyze'}
@@ -136,9 +138,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
               {totalDomainsCount.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">sources</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">sources</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
             <span>Grouped by sender domain</span>
           </div>
@@ -156,18 +158,18 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
               {totalCleanedCount.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">cleaned</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">cleaned</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             <span>Moved to trash or purged</span>
           </div>
         </div>
 
-        {/* Metric 4: Storage Reclaimed */}
+        {/* Metric 4: Storage freed. Trash still counts against the quota until it's emptied. */}
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Storage Reclaimed</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Storage Freed</span>
             <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400">
               <Database className="w-4 h-4" />
             </div>
@@ -176,11 +178,15 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-purple-600 dark:text-purple-400">
               {reclaimedStorageMb.toFixed(1)}
             </span>
-            <span className="text-xs text-slate-400">MB</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">MB</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-            <span>Estimated quota freed</span>
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-purple-500 shrink-0" />
+            <span>
+              {pendingStorageMb > 0.05
+                ? `+${pendingStorageMb.toFixed(1)} MB more once your Trash is emptied`
+                : 'Estimated, from permanently deleted mail'}
+            </span>
           </div>
         </div>
       </div>

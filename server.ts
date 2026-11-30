@@ -129,6 +129,16 @@ app.post('/api/graph/delete', async (req: Request, res: Response) => {
 // ==========================================
 // IMAP (Yahoo and other allow-listed providers)
 // ==========================================
+/**
+ * Test-only: the end-to-end tests run a fake IMAP server on localhost. Honoured ONLY when
+ * NODE_ENV is exactly "test" (production hosts set NODE_ENV=production), so it can't be used
+ * to point the server at arbitrary hosts in a real deployment.
+ */
+const TEST_IMAP_SERVER =
+  process.env.NODE_ENV === 'test' && process.env.EMAIL_CLEANER_TEST_IMAP_SERVER
+    ? process.env.EMAIL_CLEANER_TEST_IMAP_SERVER
+    : null;
+
 function imapClient(body: Record<string, unknown>): ImapFlow | string {
   const { user, pass } = body;
   const host = typeof body.host === 'string' && body.host.trim() ? body.host.trim().toLowerCase() : DEFAULT_IMAP_HOST;
@@ -140,6 +150,10 @@ function imapClient(body: Record<string, unknown>): ImapFlow | string {
   }
   if (body.port !== undefined && Number(body.port) !== IMAP_PORT) {
     return `Only secure IMAP on port ${IMAP_PORT} is supported`;
+  }
+  if (TEST_IMAP_SERVER) {
+    const [testHost, testPort] = TEST_IMAP_SERVER.split(':');
+    return new ImapFlow({ host: testHost, port: Number(testPort), secure: false, auth: { user, pass }, logger: false });
   }
   return new ImapFlow({
     host,
@@ -305,6 +319,13 @@ app.post('/api/imap/delete', async (req: Request, res: Response) => {
   }
 });
 
+// Lets the front end tell whether it's running with this server (IMAP available) or as a
+// static site (e.g. Netlify), where the Yahoo/IMAP option can't work.
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, imap: true });
+});
+
 app.use('/api', (_req: Request, res: Response) => res.status(404).json({ error: 'Not found' }));
 
 // Malformed or oversized JSON bodies: answer in JSON like every other API error.
@@ -320,7 +341,8 @@ app.use('/api', (err: { status?: number; type?: string }, _req: Request, res: Re
 // VITE OR STATIC SERVING
 // ==========================================
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  // Tests also run against the built app (NODE_ENV=test + SERVE_BUILT_APP=1).
+  if (process.env.NODE_ENV !== 'production' && process.env.SERVE_BUILT_APP !== '1') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

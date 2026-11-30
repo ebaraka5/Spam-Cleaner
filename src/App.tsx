@@ -27,6 +27,7 @@ import type {
 import { GmailAdapter } from './services/adapters/GmailAdapter.ts';
 import { MicrosoftGraphAdapter } from './services/adapters/MicrosoftGraphAdapter.ts';
 import { YahooImapAdapter } from './services/adapters/YahooImapAdapter.ts';
+import { checkImapAvailable } from './services/serverStatus.ts';
 import { DemoAdapter } from './services/adapters/DemoAdapter.ts';
 import { initAuth, logout as googleLogout, getStoredToken, setStoredToken, getStoredEmail, setStoredEmail } from './services/firebaseAuth.ts';
 import { triggerPurgeConfetti } from './utils/confetti.ts';
@@ -51,7 +52,10 @@ interface ProviderState {
   totalScanned: number;
   batchNumber: number;
   totalCleaned: number;
+  /** Space actually freed: permanently deleted mail. */
   reclaimedStorageMb: number;
+  /** Mail moved to Trash still counts against the quota until the Trash is emptied. */
+  pendingStorageMb: number;
   hasMore: boolean;
   protectedDomains: Set<string>;
 }
@@ -63,6 +67,7 @@ const DEFAULT_PROVIDER_STATE: ProviderState = {
   batchNumber: 0,
   totalCleaned: 0,
   reclaimedStorageMb: 0,
+  pendingStorageMb: 0,
   hasMore: true,
   protectedDomains: new Set(),
 };
@@ -137,6 +142,12 @@ export default function App() {
 
   // Modals state
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
+  // null while checking; false on static hosting, where Yahoo/IMAP can't work.
+  const [imapAvailable, setImapAvailable] = useState<boolean | null>(null);
+  useEffect(() => {
+    checkImapAvailable().then(setImapAvailable);
+  }, []);
+  const yahooUnavailable = currentProvider === 'yahoo' && imapAvailable === false;
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [domainsToPurge, setDomainsToPurge] = useState<Array<{ domain: string; group: DomainGroup }>>([]);
 
@@ -663,7 +674,8 @@ export default function App() {
           ...current,
           domains: nextDomains,
           totalCleaned: current.totalCleaned + result.count,
-          reclaimedStorageMb: current.reclaimedStorageMb + reclaimedMb,
+          reclaimedStorageMb: current.reclaimedStorageMb + (permanent ? reclaimedMb : 0),
+          pendingStorageMb: current.pendingStorageMb + (permanent ? 0 : reclaimedMb),
         };
 
         statesRef.current = {
@@ -683,7 +695,12 @@ export default function App() {
         return new Set([...prev].filter((name) => remaining[name]));
       });
 
-      const sizeText = reclaimedMb > 0 ? ` Freed ~${reclaimedMb.toFixed(1)} MB.` : '';
+      const sizeText =
+        reclaimedMb <= 0
+          ? ''
+          : permanent
+            ? ` Freed ~${reclaimedMb.toFixed(1)} MB.`
+            : ` ~${reclaimedMb.toFixed(1)} MB will be freed when your Trash is emptied.`;
       if (result.success) {
         triggerPurgeConfetti();
         showToast(
@@ -990,7 +1007,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
       {/* Toast Alert */}
       {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 max-w-sm p-4 rounded-2xl shadow-xl border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 animate-in slide-in-from-top-4 flex items-start gap-3">
+        <div role={toastMessage.type === 'error' ? 'alert' : 'status'} aria-live={toastMessage.type === 'error' ? 'assertive' : 'polite'} className="fixed top-5 right-5 left-5 sm:left-auto z-[60] max-w-sm p-4 rounded-2xl shadow-xl border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 animate-in slide-in-from-top-4 flex items-start gap-3">
           {toastMessage.type === 'success' && <CheckCircle className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />}
           {toastMessage.type === 'error' && <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />}
           {toastMessage.type === 'info' && <Sparkles className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />}
@@ -1032,16 +1049,31 @@ export default function App() {
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Unconnected Banner if provider is not connected */}
-        {!activeAccount.isConnected && (
+        {yahooUnavailable && (
+          <div role="note" className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Yahoo Mail isn't available on this version of the site</h2>
+              <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5">
+                Yahoo connects over IMAP, which browsers can't do on their own, so it needs the Email Cleaner server. This copy of
+                the site is running without it. Gmail, Outlook and the demo work normally.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!activeAccount.isConnected && !yahooUnavailable && (
           <div className="p-5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
                 <Inbox className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   Connect your {currentProvider === 'google' ? 'Gmail' : currentProvider === 'microsoft' ? 'Microsoft Outlook' : 'Yahoo'} inbox
-                </h3>
+                </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                   Link your account to scan emails in batches of 500, aggregate domain senders, and purge unwanted subscriptions.
                 </p>
@@ -1065,6 +1097,7 @@ export default function App() {
           totalDomainsCount={Object.keys(activeState.domains).length}
           totalCleanedCount={activeState.totalCleaned}
           reclaimedStorageMb={activeState.reclaimedStorageMb}
+          pendingStorageMb={activeState.pendingStorageMb}
           currentCursor={activeState.cursor}
           batchNumber={activeState.batchNumber}
           isScanning={isScanning}
@@ -1127,6 +1160,7 @@ export default function App() {
         onConnectGoogle={handleConnectGoogle}
         onConnectMicrosoft={handleConnectMicrosoft}
         onConnectYahoo={handleConnectYahoo}
+        imapAvailable={imapAvailable}
       />
     </div>
   );

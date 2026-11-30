@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Trash2, ShieldAlert, CheckCircle, Loader2, ArrowRight } from 'lucide-react';
 import type { DomainGroup } from '../types/provider.ts';
+import { useDialog } from '../utils/useDialog.ts';
 
 interface ConfirmationModalProps {
   isOpen: boolean;
@@ -27,6 +28,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     }
   }, [isOpen]);
 
+  const dialogProps = useDialog(isOpen, onClose, { canClose: !isDeleting, labelledBy: 'confirm-purge-title' });
+
   if (!isOpen) return null;
 
   const totalEmails = selectedDomains.reduce((acc, curr) => acc + curr.group.count, 0);
@@ -48,16 +51,16 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div {...dialogProps} className="relative w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 focus:outline-none">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-rose-50/50 dark:bg-rose-950/20 flex items-center gap-3">
           <div className="p-2.5 rounded-xl bg-rose-100 dark:bg-rose-900/60 text-rose-600 dark:text-rose-400">
             <Trash2 className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+            <h2 id="confirm-purge-title" className="text-lg font-semibold text-slate-900 dark:text-white">
               Confirm Bulk Email Purge
-            </h3>
+            </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               User confirmation required before executing delete operations
             </p>
@@ -80,7 +83,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             </div>
             <div className="flex justify-between items-center text-sm mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-700/60">
               <span className="text-slate-600 dark:text-slate-400 font-medium">Total Emails to Delete:</span>
-              <span className="text-base font-bold text-rose-600 dark:text-rose-400">{totalEmails.toLocaleString()} emails</span>
+              <span className="text-base font-bold text-rose-700 dark:text-rose-400">{totalEmails.toLocaleString()} emails</span>
             </div>
           </div>
 

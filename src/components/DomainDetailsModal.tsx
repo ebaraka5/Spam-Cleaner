@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Globe, Mail, Calendar, ShieldCheck, ShieldAlert, Trash2 } from 'lucide-react';
 import type { DomainGroup } from '../types/provider.ts';
+import { useDialog } from '../utils/useDialog.ts';
 
 interface DomainDetailsModalProps {
   isOpen: boolean;
@@ -21,11 +22,13 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
   onToggleProtect,
   isProtected,
 }) => {
+  const dialogProps = useDialog(isOpen && !!group, onClose, { labelledBy: 'domain-details-title' });
+
   if (!isOpen || !group) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div {...dialogProps} className="relative w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 focus:outline-none">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
           <div className="flex items-center gap-3">
@@ -34,9 +37,9 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white font-mono">
+                <h2 id="domain-details-title" className="text-base font-semibold text-slate-900 dark:text-white font-mono break-all">
                   {domain}
-                </h3>
+                </h2>
                 {isProtected && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold flex items-center gap-1">
                     <ShieldCheck className="w-3 h-3" /> Protected
@@ -49,7 +52,9 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
           >
             <X className="w-5 h-5" />
@@ -105,7 +110,7 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Sample Email Subjects ({group.sampleSubjects.length})
               </label>
-              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              <div className="space-y-1.5 max-h-40 overflow-y-auto" tabIndex={0} aria-label="Sample email subjects">
                 {group.sampleSubjects.map((subject, idx) => (
                   <div key={idx} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-850 text-xs text-slate-800 dark:text-slate-200">
                     "{subject}"
