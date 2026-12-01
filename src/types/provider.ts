@@ -12,6 +12,8 @@ export interface DomainGroup {
   isSafeSender?: boolean;
   isProtected?: boolean;
   estimatedSizeKb?: number;
+  /** Starred (Gmail) or flagged (Outlook/Yahoo) messages from this sender: never deleted, not in messageIds. */
+  starredKept?: number;
 }
 
 export interface BatchScanResult {
@@ -31,6 +33,8 @@ export interface DeleteResult {
   count: number;
   /** Message IDs that could not be deleted (they stay in the mailbox). */
   failedIds?: string[];
+  /** Messages skipped because they were starred/flagged when the delete ran (checked fresh). */
+  keptIds?: string[];
   error?: string;
 }
 

@@ -113,7 +113,7 @@ export async function graphScan(token: string, cursor: string | undefined, query
     const path = allMail ? '/me/messages' : '/me/mailFolders/inbox/messages';
     const params = new URLSearchParams({
       $top: '500',
-      $select: 'id,from,subject,receivedDateTime,bodyPreview,parentFolderId',
+      $select: 'id,from,subject,receivedDateTime,bodyPreview,parentFolderId,flag',
       $expand: `singleValueExtendedProperties($filter=id eq '${SIZE_PROP}')`,
     });
     url = `${GRAPH}${path}?${params.toString()}`;
@@ -144,6 +144,7 @@ export async function graphScan(token: string, cursor: string | undefined, query
         subject: m.subject,
         date: m.receivedDateTime,
         sizeBytes: Number.isFinite(size) ? size : undefined,
+        starred: m.flag?.flagStatus === 'flagged',
         snippet: m.bodyPreview,
       };
     });
@@ -157,8 +158,43 @@ export async function graphScan(token: string, cursor: string | undefined, query
   };
 }
 
-export async function graphDelete(token: string, messageIds: string[], permanent: boolean): Promise<DeleteResult> {
+/** IDs of every currently flagged message, fetched fresh right before a delete. */
+async function graphFlaggedIds(token: string): Promise<Set<string>> {
+  const flagged = new Set<string>();
+  let url: string | null = `${GRAPH}/me/messages?${new URLSearchParams({
+    $filter: "flag/flagStatus eq 'flagged'",
+    $select: 'id',
+    $top: '500',
+  }).toString()}`;
+  while (url) {
+    const res = await fetchWithRetry(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw await graphError(res);
+    const data = await res.json();
+    for (const m of data.value || []) flagged.add(m.id);
+    const next: string | undefined = data['@odata.nextLink'];
+    url = next && isGraphLink(next) ? next : null;
+  }
+  return flagged;
+}
+
+export async function graphDelete(token: string, requestedIds: string[], permanent: boolean): Promise<DeleteResult> {
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  // Final safety check at the moment of deleting: never touch a flagged message. If the
+  // check itself fails, nothing is deleted.
+  let flagged: Set<string>;
+  try {
+    flagged = await graphFlaggedIds(token);
+  } catch (err) {
+    if ((err as ApiError).status === 401) throw err;
+    return {
+      success: false,
+      count: 0,
+      failedIds: requestedIds,
+      error: `Couldn't confirm which emails are flagged, so nothing was deleted. ${(err as Error).message}`,
+    };
+  }
+  const keptIds = requestedIds.filter((id) => flagged.has(id));
+  const messageIds = keptIds.length ? requestedIds.filter((id) => !flagged.has(id)) : requestedIds;
   const BATCH = 20; // Graph JSON batching limit
   const failedIds: string[] = [];
   let done = 0;
@@ -218,6 +254,7 @@ export async function graphDelete(token: string, messageIds: string[], permanent
     success: failedIds.length === 0,
     count: done,
     failedIds: failedIds.length ? failedIds : undefined,
+    keptIds: keptIds.length ? keptIds : undefined,
     error: failedIds.length ? lastError || 'Some messages could not be deleted' : undefined,
   };
 }

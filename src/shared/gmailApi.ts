@@ -64,6 +64,7 @@ export async function gmailScan(token: string, cursor: string | undefined, query
         subject: header('subject'),
         date: header('date') || (item.internalDate ? new Date(Number(item.internalDate)).toISOString() : undefined),
         sizeBytes: item.sizeEstimate,
+        starred: Array.isArray(item.labelIds) && item.labelIds.includes('STARRED'),
         snippet: item.snippet,
       };
     } catch {
@@ -86,10 +87,52 @@ export async function gmailScan(token: string, cursor: string | undefined, query
   };
 }
 
-export async function gmailDelete(token: string, messageIds: string[], permanent: boolean): Promise<DeleteResult> {
+/**
+ * IDs of every currently starred message, fetched fresh right before a delete so a message
+ * starred after the scan is still kept. Cheap: 5 quota units per 500 messages.
+ */
+async function gmailStarredIds(token: string): Promise<Set<string>> {
+  const starred = new Set<string>();
+  let pageToken: string | undefined;
+  do {
+    const url = new URL(`${BASE}/messages`);
+    url.searchParams.set('q', 'is:starred');
+    url.searchParams.set('maxResults', '500');
+    if (pageToken) url.searchParams.set('pageToken', pageToken);
+    const res = await gmailFetch(token, url.toString(), { headers: { Authorization: `Bearer ${token}` } }, GMAIL_UNIT_COST.list);
+    if (!res.ok) {
+      if (await isGmailRateLimited(res)) throw new ApiError("Gmail's per-minute limit was reached.", 429);
+      throw await readApiError(res, `Could not check starred messages (${res.status})`);
+    }
+    const data = await res.json();
+    for (const m of data.messages || []) starred.add(m.id);
+    pageToken = data.nextPageToken || undefined;
+  } while (pageToken);
+  return starred;
+}
+
+export async function gmailDelete(token: string, requestedIds: string[], permanent: boolean): Promise<DeleteResult> {
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const CHUNK = 1000; // Gmail's limit for batchDelete / batchModify
   let done = 0;
+
+  // Final safety check at the moment of deleting: never touch a starred message. If the
+  // check itself fails, nothing is deleted.
+  let starred: Set<string>;
+  try {
+    starred = await gmailStarredIds(token);
+  } catch (err) {
+    if ((err as ApiError).status === 401) throw err;
+    return {
+      success: false,
+      count: 0,
+      failedIds: requestedIds,
+      error: `Couldn't confirm which emails are starred, so nothing was deleted. ${(err as Error).message} Please try again in a minute.`,
+    };
+  }
+  const keptIds = requestedIds.filter((id) => starred.has(id));
+  const messageIds = keptIds.length ? requestedIds.filter((id) => !starred.has(id)) : requestedIds;
+  const kept = keptIds.length ? { keptIds } : {};
 
   for (let i = 0; i < messageIds.length; i += CHUNK) {
     const ids = messageIds.slice(i, i + CHUNK);
@@ -117,10 +160,10 @@ export async function gmailDelete(token: string, messageIds: string[], permanent
           'Permanent delete needs full Gmail access. Disconnect and sign in with Google again to grant it, or use Move to Trash.';
       }
       // Earlier chunks already succeeded; report them so the UI stays accurate.
-      return { success: false, count: done, failedIds: messageIds.slice(i), error: err.message };
+      return { success: false, count: done, failedIds: messageIds.slice(i), error: err.message, ...kept };
     }
     done += ids.length;
   }
 
-  return { success: true, count: done };
+  return { success: true, count: done, ...kept };
 }

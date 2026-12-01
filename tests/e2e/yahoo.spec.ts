@@ -18,10 +18,12 @@ test('Yahoo (real IMAP code, fake server): wrong password, connect, auto-scan, t
   await page.click('text=Auto-Scan All');
   await expect.poll(() => metric(page, 'Total Scanned'), { timeout: 30_000 }).toBe(1200);
   const promo = await rowCount(page, 'promo.shop.com');
+  // Flagged messages from this sender are kept (not counted as deletable).
+  await expect(row(page, 'promo.shop.com')).toContainText('starred kept');
   await row(page, 'promo.shop.com').locator('button[title^="Purge all"]').click();
   await page.locator('button', { hasText: /^Confirm Move to Trash/ }).click();
-  await expect(row(page, 'promo.shop.com')).toHaveCount(0, { timeout: 20_000 });
-  expect(await metric(page, 'Purged Emails')).toBe(promo);
+  await expect.poll(() => metric(page, 'Purged Emails'), { timeout: 20_000 }).toBe(promo);
+  expect(await rowCount(page, 'promo.shop.com')).toBe(0);
 });
 
 test('on static hosting (no server) Yahoo explains itself instead of asking for a password', async ({ page }) => {

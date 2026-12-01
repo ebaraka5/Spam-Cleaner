@@ -8,6 +8,8 @@ interface DemoEmail {
   date: string;
   domain: string;
   sizeKb: number;
+  /** A few demo emails are starred, to show that starred mail is never deleted. */
+  starred?: boolean;
   /** Stable position in the inbox, used as the paging cursor so deletions don't shift batches. */
   seq: number;
 }
@@ -259,6 +261,7 @@ function generateClientDemoInbox(totalCount: number = 2500): DemoEmail[] {
         date: emailDate,
         domain: seed.domain,
         sizeKb,
+        starred: i % 40 === 7,
         seq: 0,
       });
     }
@@ -329,9 +332,13 @@ export class DemoAdapter implements EmailProviderAdapter {
       }
 
       const group = domains[domain];
-      group.count += 1;
-      group.messageIds.push(email.id);
-      group.estimatedSizeKb = (group.estimatedSizeKb || 0) + email.sizeKb;
+      if (email.starred) {
+        group.starredKept = (group.starredKept || 0) + 1;
+      } else {
+        group.count += 1;
+        group.messageIds.push(email.id);
+        group.estimatedSizeKb = (group.estimatedSizeKb || 0) + email.sizeKb;
+      }
 
       if (group.sampleSubjects && group.sampleSubjects.length < 5 && !group.sampleSubjects.includes(email.subject)) {
         group.sampleSubjects.push(email.subject);
@@ -358,12 +365,15 @@ export class DemoAdapter implements EmailProviderAdapter {
   }
 
   async deleteBatch(messageIds: string[], _permanent: boolean = false): Promise<DeleteResult> {
-    const idSet = new Set(messageIds);
+    // Like the real providers: starred messages are never deleted, even if asked.
+    const starredIds = new Set(clientDemoStore.filter((m) => m.starred).map((m) => m.id));
+    const keptIds = messageIds.filter((id) => starredIds.has(id));
+    const idSet = new Set(messageIds.filter((id) => !starredIds.has(id)));
     const beforeCount = clientDemoStore.length;
     clientDemoStore = clientDemoStore.filter((msg) => !idSet.has(msg.id));
     const deletedCount = beforeCount - clientDemoStore.length;
 
-    return { success: true, count: deletedCount };
+    return { success: true, count: deletedCount, keptIds: keptIds.length ? keptIds : undefined };
   }
 
   async resetDemo(): Promise<void> {

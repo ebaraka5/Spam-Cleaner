@@ -161,7 +161,7 @@ export const DomainDetailsModal: React.FC<DomainDetailsModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={isProtected}
+              disabled={isProtected || group.count === 0}
               onClick={() => {
                 onDeleteDomain(domain, group);
                 onClose();

@@ -29,7 +29,9 @@ test('scan raises a 401 so the app can ask the user to reconnect', async () => {
 });
 
 test('permanent delete without full-access scope explains how to fix it', async () => {
-  mockFetch(() => json({ error: { message: 'Insufficient Permission' } }, 403));
+  mockFetch((url) =>
+    url.includes('is%3Astarred') ? json({ messages: [] }) : json({ error: { message: 'Insufficient Permission' } }, 403)
+  );
   const r = await gmailDelete('t', ['a', 'b'], true);
   assert.equal(r.success, false);
   assert.equal(r.count, 0);
@@ -40,6 +42,7 @@ test('permanent delete without full-access scope explains how to fix it', async 
 test('trash uses batchModify (TRASH label) in chunks of 1000', async () => {
   const sizes: number[] = [];
   mockFetch((url, init) => {
+    if (url.includes('is%3Astarred')) return json({ messages: [] });
     assert.ok(url.endsWith('/batchModify'));
     const body = JSON.parse(String(init!.body));
     assert.deepEqual(body.addLabelIds, ['TRASH']);
@@ -49,4 +52,32 @@ test('trash uses batchModify (TRASH label) in chunks of 1000', async () => {
   const r = await gmailDelete('t', Array.from({ length: 2500 }, (_, i) => 'id' + i), false);
   assert.deepEqual(sizes, [1000, 1000, 500]);
   assert.equal(r.count, 2500);
+});
+
+test('starred messages are re-checked at delete time and never deleted', async () => {
+  const deleted: string[] = [];
+  mockFetch((url, init) => {
+    // Starred after the scan: the fresh check still catches it.
+    if (url.includes('is%3Astarred')) return json({ messages: [{ id: 'b' }] });
+    deleted.push(...JSON.parse(String(init!.body)).ids);
+    return json({});
+  });
+  const r = await gmailDelete('t', ['a', 'b', 'c'], false);
+  assert.deepEqual(deleted, ['a', 'c']);
+  assert.deepEqual(r.keptIds, ['b']);
+  assert.equal(r.count, 2);
+});
+
+test("if the starred check fails, nothing is deleted", async () => {
+  let deleteCalls = 0;
+  mockFetch((url) => {
+    if (url.includes('is%3Astarred')) return json({ error: { message: 'Backend Error' } }, 400);
+    deleteCalls++;
+    return json({});
+  });
+  const r = await gmailDelete('t', ['a', 'b'], false);
+  assert.equal(r.success, false);
+  assert.equal(r.count, 0);
+  assert.equal(deleteCalls, 0);
+  assert.match(r.error!, /nothing was deleted/);
 });

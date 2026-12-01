@@ -37,7 +37,14 @@ import {
   microsoftSignOut,
   describeMicrosoftSignInError,
 } from './services/microsoftAuth.ts';
-import { isDomainProtected, findProtectingRule, loadProtectedDomains, saveProtectedDomains } from './utils/protection.ts';
+import {
+  isDomainProtected,
+  findProtectingRule,
+  loadProtectedDomains,
+  saveProtectedDomains,
+  loadUnprotectedDomains,
+  saveUnprotectedDomains,
+} from './utils/protection.ts';
 
 import { Header } from './components/Header.tsx';
 import { ScanProgressHeader } from './components/ScanProgressHeader.tsx';
@@ -58,6 +65,8 @@ interface ProviderState {
   pendingStorageMb: number;
   hasMore: boolean;
   protectedDomains: Set<string>;
+  /** Important senders the user explicitly unprotected (not auto-protected again). */
+  unprotectedDomains: Set<string>;
 }
 
 const DEFAULT_PROVIDER_STATE: ProviderState = {
@@ -70,6 +79,7 @@ const DEFAULT_PROVIDER_STATE: ProviderState = {
   pendingStorageMb: 0,
   hasMore: true,
   protectedDomains: new Set(),
+  unprotectedDomains: new Set(),
 };
 
 // Outlook and Yahoo credentials are deliberately never stored, so after a reload only
@@ -114,10 +124,10 @@ export default function App() {
 
   // Independent state per provider
   const [states, setStates] = useState<Record<ProviderType, ProviderState>>({
-    google: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('google') },
-    microsoft: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('microsoft') },
-    yahoo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('yahoo') },
-    demo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('demo') },
+    google: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('google'), unprotectedDomains: loadUnprotectedDomains('google') },
+    microsoft: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('microsoft'), unprotectedDomains: loadUnprotectedDomains('microsoft') },
+    yahoo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('yahoo'), unprotectedDomains: loadUnprotectedDomains('yahoo') },
+    demo: { ...DEFAULT_PROVIDER_STATE, protectedDomains: loadProtectedDomains('demo'), unprotectedDomains: loadUnprotectedDomains('demo') },
   });
 
   const [selectedDomainNames, setSelectedDomainNames] = useState<Set<string>>(new Set());
@@ -193,7 +203,11 @@ export default function App() {
     setStates((prev) => {
       const next = {
         ...prev,
-        [provider]: { ...DEFAULT_PROVIDER_STATE, protectedDomains: prev[provider].protectedDomains },
+        [provider]: {
+          ...DEFAULT_PROVIDER_STATE,
+          protectedDomains: prev[provider].protectedDomains,
+          unprotectedDomains: prev[provider].unprotectedDomains,
+        },
       };
       statesRef.current = next;
       return next;
@@ -368,6 +382,7 @@ export default function App() {
               const freshIds = newGroup.messageIds.filter((id) => !knownIds.has(id));
               existing.messageIds = [...existing.messageIds, ...freshIds];
               existing.count = existing.messageIds.length;
+              if (newGroup.starredKept) existing.starredKept = (existing.starredKept || 0) + newGroup.starredKept;
               if (newGroup.estimatedSizeKb && freshIds.length > 0) {
                 const share = freshIds.length / Math.max(1, newGroup.messageIds.length);
                 existing.estimatedSizeKb = Math.round((existing.estimatedSizeKb || 0) + newGroup.estimatedSizeKb * share);
@@ -389,8 +404,24 @@ export default function App() {
             }
           }
 
+          // Important senders (banks, payments, receipts, account security) are protected
+          // automatically, unless the user deliberately unprotected them before.
+          let protectedDomains = current.protectedDomains;
+          for (const [domain, group] of Object.entries(result.domains)) {
+            if (
+              group.isSafeSender &&
+              !current.unprotectedDomains.has(domain) &&
+              !isDomainProtected(domain, protectedDomains)
+            ) {
+              if (protectedDomains === current.protectedDomains) protectedDomains = new Set(protectedDomains);
+              protectedDomains.add(domain);
+            }
+          }
+          if (protectedDomains !== current.protectedDomains) saveProtectedDomains(targetProvider, protectedDomains);
+
           const nextState: ProviderState = {
             ...current,
+            protectedDomains,
             domains: updatedDomains,
             cursor: result.nextCursor,
             totalScanned: current.totalScanned + result.totalScanned,
@@ -637,7 +668,9 @@ export default function App() {
       const purgeProvider = currentProvider;
       const result = await adapter.deleteBatch(allMessageIds, permanent);
       const failed = new Set(result.failedIds || []);
-      const deleted = new Set(allMessageIds.filter((id) => !failed.has(id)));
+      // Starred/flagged at the moment of deleting: kept, and no longer offered for deletion.
+      const kept = new Set(result.keptIds || []);
+      const deleted = new Set(allMessageIds.filter((id) => !failed.has(id) && !kept.has(id)));
 
       // Size freed, from the groups as they were when the purge was confirmed.
       let reclaimedKb = 0;
@@ -655,9 +688,10 @@ export default function App() {
         for (const { domain } of targets) {
           const group = nextDomains[domain];
           if (!group) continue;
-          const remainingIds = group.messageIds.filter((id) => !deleted.has(id));
+          const remainingIds = group.messageIds.filter((id) => !deleted.has(id) && !kept.has(id));
+          const nowStarred = group.messageIds.length - remainingIds.length - group.messageIds.filter((id) => deleted.has(id)).length;
           if (remainingIds.length === group.messageIds.length) continue;
-          if (remainingIds.length === 0) {
+          if (remainingIds.length === 0 && nowStarred === 0 && !group.starredKept) {
             delete nextDomains[domain];
           } else {
             const perMessage = (group.estimatedSizeKb || 0) / Math.max(1, group.messageIds.length);
@@ -665,6 +699,7 @@ export default function App() {
               ...group,
               messageIds: remainingIds,
               count: remainingIds.length,
+              starredKept: (group.starredKept || 0) + nowStarred,
               estimatedSizeKb: group.estimatedSizeKb !== undefined ? Math.round(perMessage * remainingIds.length) : undefined,
             };
           }
@@ -695,6 +730,9 @@ export default function App() {
         return new Set([...prev].filter((name) => remaining[name]));
       });
 
+      const keptText = kept.size
+        ? ` ${kept.size.toLocaleString()} starred/flagged email${kept.size === 1 ? ' was' : 's were'} kept.`
+        : '';
       const sizeText =
         reclaimedMb <= 0
           ? ''
@@ -705,7 +743,7 @@ export default function App() {
         triggerPurgeConfetti();
         showToast(
           `${permanent ? 'Deleted' : 'Trashed'} ${result.count.toLocaleString()} Emails`,
-          `Cleaned ${targets.length} domain(s).${sizeText}`,
+          `Cleaned ${targets.length} domain(s).${sizeText}${keptText}`,
           'success'
         );
       } else if (result.count > 0) {
@@ -731,7 +769,7 @@ export default function App() {
 
   // Single Domain delete trigger
   const handleDeleteSingleDomain = (domain: string, group: DomainGroup) => {
-    if (isDomainProtected(domain, activeState.protectedDomains)) return;
+    if (isDomainProtected(domain, activeState.protectedDomains) || group.count === 0) return;
     setDomainsToPurge([{ domain, group }]);
     setIsConfirmModalOpen(true);
   };
@@ -740,7 +778,7 @@ export default function App() {
   const handleTriggerBulkDelete = () => {
     const list: Array<{ domain: string; group: DomainGroup }> = [];
     for (const d of selectedDomainNames) {
-      if (activeState.domains[d] && !isDomainProtected(d, activeState.protectedDomains)) {
+      if (activeState.domains[d]?.count && !isDomainProtected(d, activeState.protectedDomains)) {
         list.push({ domain: d, group: activeState.domains[d] });
       }
     }
@@ -753,6 +791,7 @@ export default function App() {
   const handleToggleProtect = (domain: string) => {
     const current = statesRef.current[currentProvider];
     const nextProtected = new Set(current.protectedDomains);
+    const nextUnprotected = new Set(current.unprotectedDomains);
     const coveringRule = findProtectingRule(domain, nextProtected);
 
     if (coveringRule) {
@@ -760,6 +799,8 @@ export default function App() {
       // Another rule may still cover it (e.g. both "chase.com" and "alerts.chase.com" were added).
       let other: string | undefined;
       while ((other = findProtectingRule(domain, nextProtected))) nextProtected.delete(other);
+      // Deliberate choice: don't auto-protect this sender again on the next scan.
+      nextUnprotected.add(domain);
       showToast(
         'Domain Unprotected',
         coveringRule === domain
@@ -769,15 +810,20 @@ export default function App() {
       );
     } else {
       nextProtected.add(domain);
+      nextUnprotected.delete(domain);
       // Remove it (and any newly covered subdomains) from the selection
       setSelectedDomainNames((sel) => new Set([...sel].filter((d) => !isDomainProtected(d, nextProtected))));
       showToast('Domain Shielded', `${domain} and its subdomains are protected from deletion.`, 'info');
     }
 
     saveProtectedDomains(currentProvider, nextProtected);
-    const nextState: ProviderState = { ...current, protectedDomains: nextProtected };
+    saveUnprotectedDomains(currentProvider, nextUnprotected);
+    const nextState: ProviderState = { ...current, protectedDomains: nextProtected, unprotectedDomains: nextUnprotected };
     statesRef.current = { ...statesRef.current, [currentProvider]: nextState };
-    setStates((prev) => ({ ...prev, [currentProvider]: { ...prev[currentProvider], protectedDomains: nextProtected } }));
+    setStates((prev) => ({
+      ...prev,
+      [currentProvider]: { ...prev[currentProvider], protectedDomains: nextProtected, unprotectedDomains: nextUnprotected },
+    }));
   };
 
   // Selection handlers

@@ -10,6 +10,8 @@ export interface RawMessage {
   /** Message size in bytes, when the provider reports it. */
   sizeBytes?: number;
   snippet?: string;
+  /** Starred (Gmail) / flagged (Outlook, IMAP): the user marked it as important, so it's never deletable. */
+  starred?: boolean;
 }
 
 export class ApiError extends Error {
@@ -55,10 +57,15 @@ export function aggregateMessages(
       };
     }
 
-    group.count += 1;
-    group.messageIds.push(msg.id);
+    if (msg.starred) {
+      // Kept out of messageIds, so no bulk action can ever include it.
+      group.starredKept = (group.starredKept || 0) + 1;
+    } else {
+      group.count += 1;
+      group.messageIds.push(msg.id);
+    }
 
-    if (typeof msg.sizeBytes === 'number' && msg.sizeBytes > 0) {
+    if (!msg.starred && typeof msg.sizeBytes === 'number' && msg.sizeBytes > 0) {
       group.estimatedSizeKb = (group.estimatedSizeKb || 0) + msg.sizeBytes / 1024;
     }
     if (group.sampleSubjects!.length < 5 && !group.sampleSubjects!.includes(subject)) {

@@ -26,11 +26,13 @@ export async function openConnect(page: Page, tab: 'Gmail' | 'Outlook' | 'Yahoo'
 // ---------- Gmail API ----------
 export interface GmailMock {
   mode: 'ok' | 'expired';
+  /** Starred message IDs (Gmail's STARRED label). */
+  starred: Set<string>;
   messages: Array<{ id: string; from: string }>;
   trashed: Set<string>;
 }
 export async function mockGmail(context: BrowserContext, count = 40): Promise<GmailMock> {
-  const state: GmailMock = { mode: 'ok', messages: [], trashed: new Set() };
+  const state: GmailMock = { mode: 'ok', messages: [], trashed: new Set(), starred: new Set(['g1']) };
   for (let i = 0; i < count; i++) {
     state.messages.push({ id: 'g' + i, from: i % 2 ? 'Deals <offers@e.shop.com>' : 'Bank <alerts@alerts.chase.com>' });
   }
@@ -43,11 +45,15 @@ export async function mockGmail(context: BrowserContext, count = 40): Promise<Gm
     if (state.mode === 'expired') return reply({ error: { message: 'Invalid Credentials' } }, 401);
     if (url.pathname.endsWith('/profile')) return reply({ emailAddress: 'tester@gmail.com' });
     if (url.pathname.endsWith('/messages')) {
+      if ((url.searchParams.get('q') || '').includes('is:starred')) return reply({ messages: [...state.starred].map((id) => ({ id })) });
       return reply({ messages: state.messages.filter((m) => !state.trashed.has(m.id)).map((m) => ({ id: m.id })) });
     }
     if (url.pathname.endsWith('/batchDelete')) return reply({ error: { message: 'Insufficient Permission' } }, 403);
     if (url.pathname.endsWith('/batchModify')) {
-      JSON.parse(req.postData()!).ids.forEach((id: string) => state.trashed.add(id));
+      JSON.parse(req.postData()!).ids.forEach((id: string) => {
+        if (state.starred.has(id)) throw new Error(`starred message ${id} was sent for deletion`);
+        state.trashed.add(id);
+      });
       return reply({});
     }
     const id = url.pathname.split('/').pop()!;
@@ -56,6 +62,7 @@ export async function mockGmail(context: BrowserContext, count = 40): Promise<Gm
       id,
       sizeEstimate: 50 * 1024,
       snippet: 'hello',
+      labelIds: state.starred.has(id) ? ['INBOX', 'STARRED'] : ['INBOX'],
       payload: { headers: [{ name: 'From', value: m.from }, { name: 'Subject', value: 'Subject ' + id }, { name: 'Date', value: 'Mon, 1 Jan 2024 10:00:00 +0000' }] },
     });
   });
@@ -82,6 +89,7 @@ export async function mockGraph(context: BrowserContext, accept: GraphMock['acce
     if (verdict === 'invalid') return reply(401, { error: { code: 'InvalidAuthenticationToken', message: 'IDX14100: JWT is not well formed, there are no dots (.).' } });
     const url = req.url();
     if (verdict === 'no-mail' && url.includes('mailFolders')) return reply(403, { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } });
+    if (url.includes('flagStatus')) return reply(200, { value: [] });
     if (url.includes('/$batch')) {
       const requests = JSON.parse(req.postData()!).requests;
       return reply(200, { responses: requests.map((r: { id: string }) => ({ id: r.id, status: 201 })) });

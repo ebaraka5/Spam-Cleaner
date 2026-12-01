@@ -70,6 +70,7 @@ test('a rate-limited permanent delete is not misreported as a permission problem
   mockFetch(() => QUOTA_403());
   const r = await gmailDelete('delete-token', ['a'], true);
   assert.equal(r.success, false);
+  assert.equal(r.count, 0);
   assert.match(r.error!, /per-minute limit/);
   assert.doesNotMatch(r.error!, /full Gmail access/);
 });

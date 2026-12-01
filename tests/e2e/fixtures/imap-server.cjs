@@ -8,7 +8,8 @@ for (let i = 1; i <= 1200; i++) {
   const domain = i % 3 === 0 ? 'promo.shop.com' : i % 3 === 1 ? 'news.letter.com' : 'alerts.chase.com';
   messages.push({
     raw: `From: Sender ${i} <s${i}@${domain}>\r\nTo: tester@yahoo.com\r\nSubject: Message ${i}\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\n\r\nbody ${'x'.repeat(i % 50)}`,
-    flags: [],
+    // A few flagged messages: the app must never delete these.
+    flags: i % 100 === 5 ? ['\\Flagged'] : [],
   });
 }
 

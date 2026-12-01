@@ -54,6 +54,7 @@ test('storage: Trash counts as pending, permanent delete as freed', async ({ pag
 
   await row(page, 'linkedin.com').locator('button[title^="Purge all"]').click();
   await page.click('text=Permanent Purge');
+  await page.locator('[role="dialog"] input[type="checkbox"]').check();
   await page.locator('button', { hasText: /^Confirm Permanent Purge/ }).click();
   await expect.poll(() => metric(page, 'Storage Freed')).toBeGreaterThan(0);
 });
@@ -65,4 +66,26 @@ test('the purge dialog always reopens on Move to Trash', async ({ page }) => {
   await page.click('button:text-is("Cancel")');
   await trash.click();
   await expect(page.locator('button', { hasText: /^Confirm/ })).toHaveText(/Move to Trash/);
+});
+
+test('important senders found by a scan are protected automatically, until deliberately unprotected', async ({ page }) => {
+  // no-reply.stripe.com is a payment sender: not in the default list, protected on sight.
+  const stripe = row(page, 'no-reply.stripe.com');
+  await expect(stripe.locator('button[title="Domain is protected"]')).toBeDisabled();
+  await stripe.locator('button[title="Unprotect domain"]').click();
+  await expect(stripe.locator('button[title^="Purge all"]')).toBeEnabled();
+  // A deliberate unprotect survives the next scan.
+  await page.locator('button', { hasText: /^Scan Next/ }).click();
+  await expect.poll(() => metric(page, 'Total Scanned')).toBe(1000);
+  await expect(stripe.locator('button[title^="Purge all"]')).toBeEnabled();
+});
+
+test('starred demo emails are shown as kept and never purged', async ({ page }) => {
+  const starredRow = page.locator('div.group', { hasText: 'starred kept' }).first();
+  await expect(starredRow).toBeVisible();
+  const domain = await starredRow.locator('span.font-mono').first().innerText();
+  await starredRow.locator('button[title^="Purge all"]').click();
+  await page.locator('button', { hasText: /^Confirm Move to Trash/ }).click();
+  await expect(row(page, domain)).toContainText('starred kept');
+  expect(await rowCount(page, domain)).toBe(0);
 });

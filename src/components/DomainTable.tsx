@@ -61,6 +61,8 @@ export const DomainTable: React.FC<DomainTableProps> = ({
       domain,
       group,
       isProtected: isDomainProtected(domain, protectedDomains),
+      // Nothing deletable left (e.g. only starred/flagged mail from this sender).
+      isEmpty: group.count === 0,
     }));
   }, [domains, protectedDomains]);
 
@@ -97,7 +99,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
   }, [domainEntries, searchQuery, activeCategory, sortBy]);
 
   // Protected domains can't be selected, so they don't count towards "all selected".
-  const selectableVisible = filteredDomains.filter((item) => !item.isProtected).map((item) => item.domain);
+  const selectableVisible = filteredDomains.filter((item) => !item.isProtected && !item.isEmpty).map((item) => item.domain);
   const allVisibleSelected =
     selectableVisible.length > 0 && selectableVisible.every((d) => selectedDomainNames.has(d));
   const protectedCount = domainEntries.filter((item) => item.isProtected).length;
@@ -107,6 +109,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
       .filter(
         (item) =>
           !item.isProtected &&
+          !item.isEmpty &&
           (item.group.category === 'promotions' ||
             item.group.category === 'newsletters' ||
             item.group.category === 'social')
@@ -257,7 +260,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
         </div>
       ) : (
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {filteredDomains.map(({ domain, group, isProtected }) => {
+          {filteredDomains.map(({ domain, group, isProtected, isEmpty }) => {
             const isSelected = selectedDomainNames.has(domain);
             const percentage = totalScanned > 0 ? Math.round((group.count / totalScanned) * 100) : 0;
 
@@ -275,7 +278,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                     role="checkbox"
                     aria-checked={isSelected}
                     aria-label={isProtected ? `${domain} is protected` : `Select ${domain}`}
-                    disabled={isProtected}
+                    disabled={isProtected || isEmpty}
                     onClick={() => onToggleSelect(domain)}
                     className="shrink-0 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-30 disabled:cursor-not-allowed"
                   >
@@ -333,6 +336,14 @@ export const DomainTable: React.FC<DomainTableProps> = ({
                       {group.count.toLocaleString()}
                     </span>
                     <span className="hidden sm:inline text-slate-500 dark:text-slate-400 ml-1 text-[11px]">emails</span>
+                    {!!group.starredKept && (
+                      <span
+                        className="block text-[10px] text-amber-700 dark:text-amber-400 font-medium whitespace-nowrap"
+                        title="Starred (Gmail) or flagged (Outlook, Yahoo) emails are never deleted"
+                      >
+                        +{group.starredKept} starred kept
+                      </span>
+                    )}
                     <div className="hidden sm:block w-16 h-1 bg-slate-100 dark:bg-slate-800 rounded-full mt-1 ml-auto overflow-hidden">
                       <div
                         className="h-full bg-indigo-500 rounded-full"
@@ -371,7 +382,7 @@ export const DomainTable: React.FC<DomainTableProps> = ({
 
                   <button
                     type="button"
-                    disabled={isProtected}
+                    disabled={isProtected || isEmpty}
                     title={isProtected ? 'Domain is protected' : `Purge all ${group.count} emails from ${domain}`}
                     aria-label={isProtected ? `${domain} is protected` : `Delete ${group.count} emails from ${domain}`}
                     onClick={() => onDeleteSingleDomain(domain, group)}

@@ -23,6 +23,21 @@ export interface ImapOptions {
 }
 
 const FETCH_CHUNK = 100;
+
+/**
+ * Message IDs and the scan cursor carry the mailbox's UIDVALIDITY ("<uidvalidity>:<uid>").
+ * If the server ever rebuilds the mailbox, UIDVALIDITY changes and old UIDs may point at
+ * different messages, so a scan or delete with a stale value is refused (nothing touched).
+ */
+const MAILBOX_CHANGED: ImapResult = {
+  status: 409,
+  body: {
+    error:
+      'Your inbox was reorganised by the mail server since this scan started, so the saved message references may now point at different emails. Nothing was deleted. Press Reset and scan again.',
+  },
+};
+const ID_PATTERN = /^(\d+):(\d+)$/;
+const currentValidity = (client: ImapFlow) => (client.mailbox ? String(client.mailbox.uidValidity) : '0');
 const DELETE_GROUP = 500;
 
 /**
@@ -57,6 +72,8 @@ function imapClient(body: Record<string, unknown>): ImapFlow | string {
     secure: true,
     auth: { user, pass },
     logger: false,
+    connectionTimeout: 15_000,
+    greetingTimeout: 10_000,
     socketTimeout: 60_000,
   });
 }
@@ -110,9 +127,16 @@ export async function imapScan(body: Record<string, unknown>, options: ImapOptio
     try {
       // Page by UID, newest first. UIDs don't shift when messages are deleted between
       // batches, so nothing gets skipped or scanned twice.
-      const cursor = Number(body.cursor);
+      const validity = currentValidity(client);
+      let cursor = 0;
+      if (body.cursor !== undefined && body.cursor !== null && body.cursor !== '') {
+        const m = ID_PATTERN.exec(String(body.cursor));
+        if (!m) return { status: 400, body: { error: 'Invalid scan position. Press Reset and scan again.' } };
+        if (m[1] !== validity) return MAILBOX_CHANGED;
+        cursor = Number(m[2]);
+      }
       const allUids = await searchUids(client, { all: true });
-      const remaining = Number.isFinite(cursor) && cursor > 0 ? allUids.filter((u) => u < cursor) : allUids;
+      const remaining = cursor > 0 ? allUids.filter((u) => u < cursor) : allUids;
       const batch = remaining.slice(-batchSize);
       if (batch.length === 0) {
         return { status: 200, body: { domains: {}, nextCursor: null, totalScanned: 0, recentPreviews: [] } };
@@ -124,12 +148,13 @@ export async function imapScan(body: Record<string, unknown>, options: ImapOptio
       let lowestScanned = Infinity;
       for (let end = batch.length; end > 0; end -= FETCH_CHUNK) {
         const chunk = batch.slice(Math.max(0, end - FETCH_CHUNK), end);
-        for await (const message of client.fetch(toSequenceSet(chunk), { envelope: true, uid: true, size: true }, { uid: true })) {
+        for await (const message of client.fetch(toSequenceSet(chunk), { envelope: true, uid: true, size: true, flags: true }, { uid: true })) {
           const from = message.envelope?.from?.[0];
           const address = from?.address || '';
           const date = message.envelope?.date;
           messages.push({
-            id: String(message.uid),
+            id: `${validity}:${message.uid}`,
+            starred: !!message.flags?.has('\\Flagged'),
             from: from?.name ? `${from.name} <${address}>` : address,
             subject: message.envelope?.subject,
             date: date instanceof Date ? date.toISOString() : typeof date === 'string' ? date : undefined,
@@ -139,13 +164,14 @@ export async function imapScan(body: Record<string, unknown>, options: ImapOptio
         lowestScanned = chunk[0];
         if (outOfTime()) break;
       }
-      messages.sort((a, b) => Number(b.id) - Number(a.id));
+      const uidOf = (id: string) => Number(id.split(':')[1]);
+      messages.sort((a, b) => uidOf(b.id) - uidOf(a.id));
 
       const moreLeft = remaining.some((u) => u < lowestScanned);
       const { domains, recentPreviews } = aggregateMessages(messages);
       return {
         status: 200,
-        body: { domains, nextCursor: moreLeft ? String(lowestScanned) : null, totalScanned: messages.length, recentPreviews },
+        body: { domains, nextCursor: moreLeft ? `${validity}:${lowestScanned}` : null, totalScanned: messages.length, recentPreviews },
       };
     } finally {
       lock.release();
@@ -161,9 +187,16 @@ export async function imapDelete(body: Record<string, unknown>, options: ImapOpt
   const started = Date.now();
   const outOfTime = () => options.timeBudgetMs !== undefined && Date.now() - started > options.timeBudgetMs;
 
-  if (!validIds(body.messageIds)) return { status: 400, body: { error: 'No valid message UIDs provided' } };
-  const uids = (body.messageIds as string[]).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-  if (uids.length === 0) return { status: 400, body: { error: 'No valid message UIDs provided' } };
+  if (!validIds(body.messageIds)) return { status: 400, body: { error: 'No valid message IDs provided' } };
+  const parsed = (body.messageIds as string[]).map((id) => ID_PATTERN.exec(id));
+  if (parsed.some((m) => !m)) {
+    return { status: 400, body: { error: 'These messages came from an older scan. Press Reset and scan again before deleting.' } };
+  }
+  const validities = new Set(parsed.map((m) => m![1]));
+  if (validities.size !== 1) return MAILBOX_CHANGED;
+  const expectedValidity = [...validities][0];
+  const uids = parsed.map((m) => Number(m![2])).filter((n) => Number.isInteger(n) && n > 0);
+  if (uids.length === 0) return { status: 400, body: { error: 'No valid message IDs provided' } };
   const permanent = body.permanent === true;
 
   const client = imapClient(body);
@@ -181,20 +214,27 @@ export async function imapDelete(body: Record<string, unknown>, options: ImapOpt
 
     const lock = await client.getMailboxLock('INBOX');
     try {
+      const validity = currentValidity(client);
+      if (validity !== expectedValidity) return MAILBOX_CHANGED;
+      const idOf = (uid: number) => `${validity}:${uid}`;
+
       // Work in groups so the IMAP commands stay short (servers cap command length).
       let count = 0;
       const failedIds: string[] = [];
+      const keptIds: string[] = [];
       let groupError: string | undefined;
       for (let i = 0; i < uids.length; i += DELETE_GROUP) {
         if (i > 0 && outOfTime()) {
           groupError = 'Ran out of time before finishing; please run the purge again for the rest.';
-          failedIds.push(...uids.slice(i).map(String));
+          failedIds.push(...uids.slice(i).map(idOf));
           break;
         }
         const group = uids.slice(i, i + DELETE_GROUP);
         try {
+          // Final safety check at the moment of deleting: flagged messages are never touched.
+          keptIds.push(...(await searchUids(client, { uid: toSequenceSet(group), flagged: true })).map(idOf));
           // Only count messages that actually exist; ones already gone are treated as done.
-          const existing = await searchUids(client, { uid: toSequenceSet(group) });
+          const existing = await searchUids(client, { uid: toSequenceSet(group), flagged: false });
           if (existing.length === 0) continue;
           const range = toSequenceSet(existing);
 
@@ -210,14 +250,14 @@ export async function imapDelete(body: Record<string, unknown>, options: ImapOpt
           // Verify: anything still in the inbox failed.
           const left = new Set(await searchUids(client, { uid: range }));
           for (const uid of existing) {
-            if (left.has(uid)) failedIds.push(String(uid));
+            if (left.has(uid)) failedIds.push(idOf(uid));
             else count++;
           }
         } catch (err) {
           if (count === 0 && failedIds.length === 0) throw err;
           // Earlier groups already succeeded: report them, and everything from here as failed.
           groupError = err instanceof Error ? err.message : 'Delete failed';
-          failedIds.push(...uids.slice(i).map(String));
+          failedIds.push(...uids.slice(i).map(idOf));
           break;
         }
       }
@@ -228,6 +268,7 @@ export async function imapDelete(body: Record<string, unknown>, options: ImapOpt
           success: failedIds.length === 0,
           count,
           failedIds: failedIds.length ? failedIds : undefined,
+          keptIds: keptIds.length ? keptIds : undefined,
           error: failedIds.length ? groupError || 'Some messages could not be removed' : undefined,
         },
       };

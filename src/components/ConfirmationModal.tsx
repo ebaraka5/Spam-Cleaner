@@ -17,6 +17,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   selectedDomains,
 }) => {
   const [permanent, setPermanent] = useState(false);
+  // Permanent deletion needs an explicit "I understand" on top of choosing it.
+  const [acknowledged, setAcknowledged] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,6 +26,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setPermanent(false);
+      setAcknowledged(false);
       setError(null);
     }
   }, [isOpen]);
@@ -161,6 +164,23 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                 </p>
               </button>
             </div>
+            {permanent && (
+              <label className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-800 dark:text-rose-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={acknowledged}
+                  onChange={(e) => setAcknowledged(e.target.checked)}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <span>
+                  I understand these {totalEmails.toLocaleString()} emails will be <strong>permanently deleted</strong> and
+                  can't be recovered.
+                </span>
+              </label>
+            )}
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              Starred (Gmail) and flagged (Outlook, Yahoo) emails are always kept, even if they're from these senders.
+            </p>
           </div>
         </div>
 
@@ -176,7 +196,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isDeleting}
+            disabled={isDeleting || (permanent && !acknowledged)}
             onClick={handleProceed}
             className={`px-5 py-2.5 rounded-xl text-xs font-semibold text-white shadow-sm transition flex items-center gap-2 ${
               permanent

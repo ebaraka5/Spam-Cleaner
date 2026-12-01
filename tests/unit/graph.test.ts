@@ -35,7 +35,8 @@ test('all-folders scan skips Deleted Items / Junk and reads message sizes', asyn
 test('delete checks every batch response, retries 429, counts 404 as done, honours permanent', async () => {
   let round = 0;
   const urls: string[] = [];
-  mockFetch((_url, init) => {
+  mockFetch((url, init) => {
+    if (url.includes('flagStatus')) return json({ value: [] });
     const body = JSON.parse(String(init!.body));
     round++;
     urls.push(...body.requests.map((r: { url: string }) => r.url));
@@ -72,4 +73,18 @@ test('verify explains expired tokens and missing mail permission', async () => {
   await assert.rejects(graphVerifyToken(JWT), /Mail\.ReadWrite/);
   mockFetch((url) => (url.includes('/me?') ? json({ mail: 'me@outlook.com' }) : json({ id: 'INBOX' })));
   assert.deepEqual(await graphVerifyToken(JWT), { email: 'me@outlook.com' });
+});
+
+test('flagged messages are re-checked at delete time and never deleted', async () => {
+  const moved: string[] = [];
+  mockFetch((url, init) => {
+    if (url.includes('flagStatus')) return json({ value: [{ id: 'm1' }] });
+    const body = JSON.parse(String(init!.body));
+    moved.push(...body.requests.map((r: { url: string }) => r.url.split('/')[3]));
+    return json({ responses: body.requests.map((r: { id: string }) => ({ id: r.id, status: 201 })) });
+  });
+  const r = await graphDelete('t', ['m0', 'm1', 'm2'], false);
+  assert.deepEqual(moved, ['m0', 'm2']);
+  assert.deepEqual(r.keptIds, ['m1']);
+  assert.equal(r.count, 2);
 });

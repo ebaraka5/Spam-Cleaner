@@ -30,7 +30,10 @@ test('demo inbox has exactly 2,500 emails and paging survives deletions', async 
   await demo.resetDemo();
   const first = await demo.scanBatch(undefined, 'in:inbox');
   const firstIds = Object.values(first.domains).flatMap((g) => g.messageIds);
-  assert.equal(firstIds.length, 500);
+  const starred = Object.values(first.domains).reduce((n, g) => n + (g.starredKept || 0), 0);
+  assert.equal(first.totalScanned, 500);
+  assert.equal(firstIds.length + starred, 500, 'starred emails are counted but never offered for deletion');
+  assert.ok(starred > 0);
   assert.equal((await demo.deleteBatch(firstIds.slice(0, 300))).count, 300);
   const seen = new Set(firstIds);
   let total = 500;
