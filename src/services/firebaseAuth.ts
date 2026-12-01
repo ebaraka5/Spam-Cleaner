@@ -15,16 +15,23 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/gmail.modify');
-provider.addScope('https://www.googleapis.com/auth/gmail.readonly');
+// Full mailbox access is the only Gmail scope that allows permanent deletion
+// (messages.batchDelete). It also covers reading metadata and moving to Trash.
+provider.addScope('https://mail.google.com/');
 provider.setCustomParameters({ prompt: 'consent select_account', access_type: 'offline' });
 
 const TOKEN_KEY = 'ec_google_access_token';
 const EMAIL_KEY = 'ec_google_user_email';
 
+// The access token is kept in sessionStorage only: it survives a page refresh in
+// this tab but is not left behind in long-lived storage. Remove copies that older
+// versions of the app saved to localStorage.
 let cachedAccessToken: string | null = null;
 try {
-  cachedAccessToken = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(EMAIL_KEY);
+  localStorage.removeItem('ec_active_provider');
+  cachedAccessToken = sessionStorage.getItem(TOKEN_KEY);
 } catch {
   // ignore
 }
@@ -32,7 +39,7 @@ try {
 export const getStoredToken = (): string | null => {
   if (cachedAccessToken) return cachedAccessToken;
   try {
-    const token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    const token = sessionStorage.getItem(TOKEN_KEY);
     if (token) {
       cachedAccessToken = token;
       return token;
@@ -47,10 +54,8 @@ export const setStoredToken = (token: string | null) => {
   cachedAccessToken = token;
   try {
     if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
       sessionStorage.setItem(TOKEN_KEY, token);
     } else {
-      localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
     }
   } catch {
@@ -60,7 +65,7 @@ export const setStoredToken = (token: string | null) => {
 
 export const getStoredEmail = (): string | null => {
   try {
-    return localStorage.getItem(EMAIL_KEY) || sessionStorage.getItem(EMAIL_KEY);
+    return sessionStorage.getItem(EMAIL_KEY);
   } catch {
     return null;
   }
@@ -69,10 +74,8 @@ export const getStoredEmail = (): string | null => {
 export const setStoredEmail = (email: string | null) => {
   try {
     if (email) {
-      localStorage.setItem(EMAIL_KEY, email);
       sessionStorage.setItem(EMAIL_KEY, email);
     } else {
-      localStorage.removeItem(EMAIL_KEY);
       sessionStorage.removeItem(EMAIL_KEY);
     }
   } catch {
@@ -83,9 +86,14 @@ export const setStoredEmail = (email: string | null) => {
 let isSigningIn = false;
 let isCheckingRedirect = true;
 
+/**
+ * onAuthSuccess's third argument is true only for a sign-in the user just completed
+ * (returning from the redirect flow); it is false when an existing session is restored.
+ */
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthSuccess?: (user: User, token: string, isFreshSignIn: boolean) => void,
+  onAuthFailure?: () => void,
+  onRedirectError?: (message: string) => void
 ) => {
   isCheckingRedirect = true;
 
@@ -101,12 +109,20 @@ export const initAuth = (
           cachedAccessToken = credential.accessToken;
           setStoredToken(credential.accessToken);
           if (result.user.email) setStoredEmail(result.user.email);
-          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken);
+          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken, true);
         }
       }
     })
     .catch((err) => {
       console.warn('Redirect result check notice:', err);
+      const code = (err as { code?: string })?.code;
+      if (onRedirectError && code && code !== 'auth/no-auth-event') {
+        onRedirectError(
+          code === 'auth/unauthorized-domain'
+            ? 'This site\'s domain is not authorized in Firebase Authentication.'
+            : (err as Error).message || 'Google sign-in did not complete.'
+        );
+      }
     })
     .finally(() => {
       isCheckingRedirect = false;
@@ -114,7 +130,7 @@ export const initAuth = (
         const currentUser = auth.currentUser;
         const token = cachedAccessToken || getStoredToken();
         if (currentUser && token) {
-          if (onAuthSuccess) onAuthSuccess(currentUser, token);
+          if (onAuthSuccess) onAuthSuccess(currentUser, token, false);
         } else if (!currentUser && !token) {
           if (onAuthFailure) onAuthFailure();
         }
@@ -122,8 +138,10 @@ export const initAuth = (
     });
 
   return onAuthStateChanged(auth, async (user: User | null) => {
-    if (isCheckingRedirect) {
-      // Do not prematurely process auth state while getRedirectResult is in-flight
+    if (isCheckingRedirect || isSigningIn) {
+      // Do not process auth state while getRedirectResult or a popup sign-in is in flight:
+      // the cached token at that moment is the old one, and the sign-in flow itself
+      // hands the new token to the app.
       return;
     }
 
@@ -131,7 +149,7 @@ export const initAuth = (
       const token = cachedAccessToken || getStoredToken();
       if (token) {
         cachedAccessToken = token;
-        if (onAuthSuccess) onAuthSuccess(user, token);
+        if (onAuthSuccess) onAuthSuccess(user, token, false);
       }
     } else {
       const token = cachedAccessToken || getStoredToken();

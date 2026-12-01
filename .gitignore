@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+server.js
+test-results/
+playwright-report/
+
+# Local Netlify folder
+.netlify

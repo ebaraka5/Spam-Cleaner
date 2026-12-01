@@ -16,14 +16,26 @@ import {
 import type { ProviderType } from '../types/provider.ts';
 import { googleSignIn, googleSignInRedirect, setStoredToken } from '../services/firebaseAuth.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { useDialog } from '../utils/useDialog.ts';
+import { ALLOWED_IMAP_HOSTS, DEFAULT_IMAP_HOST, IMAP_PORT } from '../shared/imapHosts.ts';
+import { graphVerifyToken, normalizeGraphToken } from '../shared/graphApi.ts';
+import { MS_MOCK_TOKEN } from '../services/adapters/MicrosoftGraphAdapter.ts';
+import {
+  isMicrosoftSignInConfigured,
+  microsoftSignInPopup,
+  microsoftSignInRedirect,
+  describeMicrosoftSignInError,
+} from '../services/microsoftAuth.ts';
 
 interface ConnectModalProps {
   isOpen: boolean;
   onClose: () => void;
   provider: ProviderType;
   onConnectGoogle: (token: string, user: { email: string; name?: string }) => void;
-  onConnectMicrosoft: (token: string, email: string) => void;
+  onConnectMicrosoft: (token: string, email: string, options?: { viaMicrosoftSignIn?: boolean; name?: string }) => void;
   onConnectYahoo: (creds: { user: string; pass: string; host?: string; port?: number }) => void;
+  /** False when the site runs without its Node server (static hosting): IMAP can't work. */
+  imapAvailable?: boolean | null;
 }
 
 export const ConnectModal: React.FC<ConnectModalProps> = ({
@@ -33,6 +45,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   onConnectGoogle,
   onConnectMicrosoft,
   onConnectYahoo,
+  imapAvailable,
 }) => {
   const [activeTab, setActiveTab] = useState<'google' | 'microsoft' | 'yahoo'>('google');
   const [loading, setLoading] = useState(false);
@@ -45,21 +58,36 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   const [showManualGoogleToken, setShowManualGoogleToken] = useState(false);
 
   // Microsoft state
+  const msSignInAvailable = isMicrosoftSignInConfigured();
+  const [showMsTokenForm, setShowMsTokenForm] = useState(!msSignInAvailable);
   const [msToken, setMsToken] = useState('');
   const [msEmail, setMsEmail] = useState('');
 
   // Yahoo state
   const [yahooUser, setYahooUser] = useState('');
   const [yahooPass, setYahooPass] = useState('');
-  const [customHost, setCustomHost] = useState('imap.mail.yahoo.com');
-  const [customPort, setCustomPort] = useState('993');
+  const [customHost, setCustomHost] = useState(DEFAULT_IMAP_HOST);
   const [showAdvancedImap, setShowAdvancedImap] = useState(false);
 
   useEffect(() => {
     if (provider === 'microsoft') setActiveTab('microsoft');
     else if (provider === 'yahoo') setActiveTab('yahoo');
     else setActiveTab('google');
-  }, [provider]);
+  }, [provider, isOpen]);
+
+  // Don't show a stale error from a previous attempt, and never keep a password around.
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setLoading(false);
+    } else {
+      setYahooPass('');
+      setGoogleTokenManual('');
+      setMsToken('');
+    }
+  }, [isOpen]);
+
+  const dialogProps = useDialog(isOpen, onClose, { canClose: !redirecting, labelledBy: 'connect-title' });
 
   if (!isOpen) return null;
 
@@ -89,7 +117,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       const errorObj = err as { code?: string; message?: string };
       console.error('Google Sign-in failed:', errorObj);
       if (errorObj.code === 'auth/unauthorized-domain' || (errorObj.message && errorObj.message.includes('unauthorized-domain'))) {
-        setError(`auth/unauthorized-domain: This hosting domain (${currentHostname || 'your Render/Netlify domain'}) has not been authorized in Firebase Authentication.`);
+        setError(`auth/unauthorized-domain: This hosting domain (${currentHostname || 'your hosting domain'}) has not been authorized in Firebase Authentication.`);
       } else if (errorObj.code === 'auth/popup-closed-by-user' || (errorObj.message && errorObj.message.includes('popup-closed-by-user'))) {
         setError(`auth/popup-closed-by-user: The sign-in popup was automatically closed or blocked by your browser before authentication finished.`);
       } else {
@@ -106,7 +134,6 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     try {
       try {
         sessionStorage.setItem('ec_active_provider', 'google');
-        localStorage.setItem('ec_active_provider', 'google');
       } catch {}
       await googleSignInRedirect();
     } catch (err: unknown) {
@@ -126,20 +153,71 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     setStoredToken(token);
     try {
       sessionStorage.setItem('ec_active_provider', 'google');
-      localStorage.setItem('ec_active_provider', 'google');
     } catch {}
     onConnectGoogle(token, { email: 'Connected Google Account' });
     onClose();
   };
 
-  const handleMicrosoftConnect = (e: React.FormEvent) => {
+  const handleMicrosoftSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const session = await microsoftSignInPopup();
+      if (session) {
+        onConnectMicrosoft(session.accessToken, session.email, { viaMicrosoftSignIn: true, name: session.name });
+        onClose();
+      }
+    } catch (err) {
+      setError(describeMicrosoftSignInError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMicrosoftRedirectSignIn = async () => {
+    setRedirecting(true);
+    setError(null);
+    try {
+      try {
+        sessionStorage.setItem('ec_active_provider', 'microsoft');
+      } catch {}
+      await microsoftSignInRedirect();
+    } catch (err) {
+      setError(describeMicrosoftSignInError(err));
+      setRedirecting(false);
+    }
+  };
+
+  const handleMicrosoftConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!msToken.trim()) {
-      setError('Please provide a valid Microsoft Graph Access Token.');
+    const token = normalizeGraphToken(msToken);
+    if (!token) {
+      setError('Please paste your Microsoft Graph access token.');
       return;
     }
-    onConnectMicrosoft(msToken.trim(), msEmail.trim() || 'Outlook User');
-    onClose();
+    if (token === MS_MOCK_TOKEN) {
+      onConnectMicrosoft(token, msEmail.trim() || 'Outlook User');
+      onClose();
+      return;
+    }
+
+    // Check the token with Microsoft first, so a bad paste gets a specific explanation
+    // here instead of a generic failure after the dialog closes.
+    setLoading(true);
+    setError(null);
+    try {
+      const { email } = await graphVerifyToken(token);
+      onConnectMicrosoft(token, email);
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof TypeError
+          ? "Couldn't reach Microsoft. Check your internet connection (or a browser extension blocking graph.microsoft.com) and try again."
+          : (err as Error).message || 'Microsoft rejected this token.'
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleYahooConnect = (e: React.FormEvent) => {
@@ -150,9 +228,10 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     }
     onConnectYahoo({
       user: yahooUser.trim(),
-      pass: yahooPass.trim(),
-      host: customHost.trim() || 'imap.mail.yahoo.com',
-      port: parseInt(customPort, 10) || 993,
+      // App passwords are often shown in groups ("abcd efgh ..."); the spaces aren't part of it.
+      pass: yahooPass.replace(/\s+/g, ''),
+      host: customHost,
+      port: IMAP_PORT,
     });
     onClose();
   };
@@ -162,7 +241,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div {...dialogProps} className="relative w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 focus:outline-none">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">
           <div className="flex items-center gap-2.5">
@@ -170,15 +249,17 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               <Mail className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+              <h2 id="connect-title" className="text-lg font-semibold text-slate-900 dark:text-white">
                 Connect Email Account
-              </h3>
+              </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Choose a provider to analyze inboxes in 500-batch increments
               </p>
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
           >
@@ -194,7 +275,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'google'
                 ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <svg className="w-3.5 h-3.5" viewBox="0 0 48 48">
@@ -211,8 +292,8 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             onClick={() => setActiveTab('microsoft')}
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'microsoft'
-                ? 'border-sky-600 text-sky-600 dark:border-sky-400 dark:text-sky-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'border-sky-600 text-sky-700 dark:border-sky-400 dark:text-sky-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <div className="w-3.5 h-3.5 rounded-xs bg-sky-600 text-white font-bold text-[9px] flex items-center justify-center">
@@ -227,7 +308,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'yahoo'
                 ? 'border-purple-600 text-purple-600 dark:border-purple-400 dark:text-purple-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <div className="w-3.5 h-3.5 rounded-xs bg-purple-600 text-white font-bold text-[9px] flex items-center justify-center">
@@ -393,7 +474,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                         Google OAuth 2.0 Access Token
                       </label>
                       <a
-                        href="https://developers.google.com/oauthplayground/#step1&scopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify"
+                        href="https://developers.google.com/oauthplayground/#step1&scopes=https%3A%2F%2Fmail.google.com%2F"
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-semibold text-[11px]"
@@ -429,6 +510,56 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
           {/* MICROSOFT PROVIDER */}
           {activeTab === 'microsoft' && (
+            <div className="space-y-4">
+              {msSignInAvailable ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Works with Outlook.com, Hotmail, Live and Microsoft 365 work or school accounts. You'll be asked to
+                    let Email Cleaner read and manage your mail.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleMicrosoftSignIn}
+                    disabled={loading || redirecting}
+                    className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-sm transition shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 21 21" aria-hidden="true">
+                      <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                      <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                      <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                      <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                    </svg>
+                    <span>{loading ? 'Waiting for Microsoft...' : 'Sign in with Microsoft'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleMicrosoftRedirectSignIn}
+                    disabled={loading || redirecting}
+                    className="w-full text-xs text-sky-700 dark:text-sky-400 hover:underline cursor-pointer disabled:opacity-60"
+                  >
+                    {redirecting ? 'Redirecting to Microsoft...' : 'Pop-up blocked? Sign in with a full-page redirect instead'}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+                  <strong>"Sign in with Microsoft" isn't set up on this site yet.</strong> Until it is, you can connect by
+                  pasting an access token below. (Site owner: see <code>docs/microsoft-sign-in-setup.md</code>.)
+                </div>
+              )}
+
+              {msSignInAvailable && (
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowMsTokenForm(!showMsTokenForm)}
+                    className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium cursor-pointer"
+                  >
+                    {showMsTokenForm ? '− Hide manual access token entry' : '+ Advanced: paste an access token instead'}
+                  </button>
+                </div>
+              )}
+
+              {showMsTokenForm && (
             <form onSubmit={handleMicrosoftConnect} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 text-xs text-sky-800 dark:text-sky-300 space-y-2">
                 <div className="font-semibold flex items-center justify-between">
@@ -445,14 +576,21 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-sky-900 dark:text-sky-200">
                   <li>Click <strong>Open Graph Explorer</strong> above and sign in with your Outlook / Microsoft account (top right).</li>
-                  <li>Click the <strong>Access token</strong> tab under the query bar.</li>
-                  <li>Copy the token and paste it into the box below.</li>
+                  <li>
+                    Click <strong>Modify permissions</strong> (under the query bar), find <strong>Mail.ReadWrite</strong> and click{' '}
+                    <strong>Consent</strong>. Without this the token can't read or clean your mail.
+                  </li>
+                  <li>Open the <strong>Access token</strong> tab, copy the whole token and paste it below.</li>
                 </ol>
+                <p className="text-[11px] text-sky-900 dark:text-sky-200">
+                  This is <strong>not your Microsoft password</strong>. Tokens expire after about an hour; get a fresh one if
+                  you're told it expired.
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Account Email (Optional)
+                  Account Email (Optional, filled in automatically)
                 </label>
                 <input
                   type="email"
@@ -470,7 +608,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                 <textarea
                   rows={3}
                   required
-                  placeholder="eyJ0eXAiOiJKV1QiLC..."
+                  placeholder="Paste the token from Graph Explorer (starts with eyJ... or EwB...)"
                   value={msToken}
                   onChange={(e) => setMsToken(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -493,15 +631,28 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium text-sm transition shadow-sm cursor-pointer"
+                disabled={loading}
+                className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium text-sm transition shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-wait"
               >
-                Connect Microsoft Inbox
+                {loading ? 'Checking token with Microsoft...' : 'Connect Microsoft Inbox'}
               </button>
             </form>
+              )}
+            </div>
           )}
 
           {/* YAHOO / IMAP PROVIDER */}
-          {activeTab === 'yahoo' && (
+          {activeTab === 'yahoo' && imapAvailable === false && (
+            <div role="note" className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+              <p className="font-semibold">Yahoo Mail isn't available on this version of the site.</p>
+              <p>
+                Yahoo connects over IMAP, which needs the Email Cleaner server, and this copy of the site is running without
+                it. Nothing you type here would be sent anywhere, so the form is hidden. Gmail and Outlook work normally.
+              </p>
+            </div>
+          )}
+
+          {activeTab === 'yahoo' && imapAvailable !== false && (
             <form onSubmit={handleYahooConnect} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-100 dark:border-purple-900/40 text-xs text-purple-800 dark:text-purple-300 space-y-1.5">
                 <p className="font-semibold flex items-center gap-1.5">
@@ -560,25 +711,21 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               </div>
 
               {showAdvancedImap && (
-                <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
-                  <div className="col-span-2">
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">IMAP Host</label>
-                    <input
-                      type="text"
-                      value={customHost}
-                      onChange={(e) => setCustomHost(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Port</label>
-                    <input
-                      type="text"
-                      value={customPort}
-                      onChange={(e) => setCustomPort(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                    />
-                  </div>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                  <label htmlFor="imap-host" className="block text-slate-600 dark:text-slate-400">IMAP Provider</label>
+                  <select
+                    id="imap-host"
+                    value={customHost}
+                    onChange={(e) => setCustomHost(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    {ALLOWED_IMAP_HOSTS.map((h) => (
+                      <option key={h.host} value={h.host}>
+                        {h.label} ({h.host})
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-slate-500 dark:text-slate-400">Secure IMAP (TLS, port {IMAP_PORT}). Most providers require an app password.</p>
                 </div>
               )}
 

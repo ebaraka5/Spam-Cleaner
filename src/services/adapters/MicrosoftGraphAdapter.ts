@@ -1,21 +1,47 @@
-import type { EmailProviderAdapter, BatchScanResult, DomainGroup } from '../../types/provider.ts';
-import { extractDomain, categorizeDomain } from '../../utils/domainParser.ts';
+import { postJson, deleteInChunks } from './proxy.ts';
+import type { EmailProviderAdapter, BatchScanResult, DeleteResult } from '../../types/provider.ts';
+import { graphScan, graphDelete } from '../../shared/graphApi.ts';
+import { ApiError } from '../../shared/aggregate.ts';
+
+export const MS_MOCK_TOKEN = 'mock_ms_graph_token_demo_mode';
+
+/**
+ * Talks to Microsoft Graph directly from the browser (Graph supports CORS), so
+ * the access token never passes through our server unless the browser cannot
+ * reach Graph at all.
+ */
+const isNetworkError = (err: unknown) => err instanceof TypeError;
 
 export class MicrosoftGraphAdapter implements EmailProviderAdapter {
   private accessToken: string;
+  private tokenProvider?: () => Promise<string | null>;
 
-  constructor(accessToken: string) {
+  /**
+   * @param tokenProvider For "Sign in with Microsoft": returns a current token (renewed
+   * silently by MSAL), or null when the user must sign in again.
+   */
+  constructor(accessToken: string, tokenProvider?: () => Promise<string | null>) {
     this.accessToken = accessToken;
+    this.tokenProvider = tokenProvider;
   }
 
-  async scanBatch(cursor?: string, _queryFilter?: string): Promise<BatchScanResult> {
-    // If it's the test/demo token, return mock outlook inbox
-    if (this.accessToken === 'mock_ms_graph_token_demo_mode') {
-      const mockResult: BatchScanResult = {
+  private async token(): Promise<string> {
+    if (!this.tokenProvider) return this.accessToken;
+    const fresh = await this.tokenProvider();
+    if (!fresh) {
+      throw new ApiError('Your Microsoft sign-in has expired. Please sign in with Microsoft again.', 401);
+    }
+    this.accessToken = fresh;
+    return fresh;
+  }
+
+  async scanBatch(cursor?: string, queryFilter?: string): Promise<BatchScanResult> {
+    if (this.accessToken === MS_MOCK_TOKEN) {
+      return {
         domains: {
           'teams.microsoft.com': {
             count: 24,
-            messageIds: ['ms_msg_1', 'ms_msg_2'],
+            messageIds: Array.from({ length: 24 }, (_, i) => `ms_teams_${i}`),
             sampleSubjects: ['You were mentioned in General', 'New message from Sarah'],
             sampleSenders: ['notifications@teams.microsoft.com'],
             category: 'notifications',
@@ -24,7 +50,7 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
           },
           'sharepointonline.com': {
             count: 18,
-            messageIds: ['ms_msg_3', 'ms_msg_4'],
+            messageIds: Array.from({ length: 18 }, (_, i) => `ms_sp_${i}`),
             sampleSubjects: ['Quarterly Report was updated', 'Access request approved'],
             sampleSenders: ['no-reply@sharepointonline.com'],
             category: 'notifications',
@@ -33,7 +59,7 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
           },
           'newsletters.bloomberg.com': {
             count: 32,
-            messageIds: ['ms_msg_5', 'ms_msg_6'],
+            messageIds: Array.from({ length: 32 }, (_, i) => `ms_bb_${i}`),
             sampleSubjects: ['Markets Today', 'Evening Wrap-Up'],
             sampleSenders: ['digest@newsletters.bloomberg.com'],
             category: 'newsletters',
@@ -44,132 +70,37 @@ export class MicrosoftGraphAdapter implements EmailProviderAdapter {
         nextCursor: null,
         totalScanned: 74,
       };
-      return mockResult;
     }
 
-    const url = cursor && cursor.startsWith('http')
-      ? cursor
-      : 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=500&$select=id,from,subject,receivedDateTime';
-
-    let res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-      },
-    }).catch(() => null);
-
-    if (!res || !res.ok) {
-      // Fallback to server proxy
-      try {
-        const proxyRes = await fetch('/api/graph/scan', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${this.accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ cursor }),
-        });
-        if (proxyRes.ok) {
-          return await proxyRes.json();
-        }
-      } catch {
-        // continue
-      }
-
-      const err = res ? await res.json().catch(() => ({})) : {};
-      throw new Error(err.error?.message || `Microsoft Graph request failed (${res ? res.status : 'Network error'})`);
+    const token = await this.token();
+    try {
+      return await graphScan(token, cursor, queryFilter);
+    } catch (err) {
+      if (!isNetworkError(err)) throw err;
+      return postJson<BatchScanResult>('/api/graph/scan', { cursor, queryFilter }, {
+        token: this.accessToken,
+        fallbackError: 'Scan failed',
+      });
     }
-
-    const data = await res.json();
-    const messages = data.value || [];
-    const nextLink = data['@odata.nextLink'] || null;
-
-    const domains: Record<string, DomainGroup> = {};
-
-    for (const msg of messages) {
-      const fromAddr = msg.from?.emailAddress?.address || '';
-      const { domain, email } = extractDomain(fromAddr);
-      const catInfo = categorizeDomain(domain);
-
-      if (!domains[domain]) {
-        domains[domain] = {
-          count: 0,
-          messageIds: [],
-          sampleSubjects: [],
-          sampleSenders: [],
-          lastDate: msg.receivedDateTime || new Date().toISOString(),
-          category: catInfo.category,
-          isSafeSender: catInfo.isSafeSender,
-          estimatedSizeKb: 30,
-        };
-      }
-
-      const group = domains[domain];
-      group.count += 1;
-      group.messageIds.push(msg.id);
-
-      if (group.sampleSubjects && group.sampleSubjects.length < 5 && msg.subject && !group.sampleSubjects.includes(msg.subject)) {
-        group.sampleSubjects.push(msg.subject);
-      }
-      if (group.sampleSenders && group.sampleSenders.length < 3 && email && !group.sampleSenders.includes(email)) {
-        group.sampleSenders.push(email);
-      }
-    }
-
-    return {
-      domains,
-      nextCursor: nextLink,
-      totalScanned: messages.length,
-    };
   }
 
-  async deleteBatch(messageIds: string[], _permanent: boolean = false): Promise<{ success: boolean; count: number }> {
-    if (this.accessToken === 'mock_ms_graph_token_demo_mode') {
+  async deleteBatch(messageIds: string[], permanent: boolean = false): Promise<DeleteResult> {
+    if (!messageIds || messageIds.length === 0) return { success: true, count: 0 };
+    if (this.accessToken === MS_MOCK_TOKEN) {
       return { success: true, count: messageIds.length };
     }
-
-    const BATCH_SIZE = 20;
-    for (let i = 0; i < messageIds.length; i += BATCH_SIZE) {
-      const slice = messageIds.slice(i, i + BATCH_SIZE);
-      const batchRequests = slice.map((id, idx) => ({
-        id: String(idx + 1),
-        method: 'POST',
-        url: `/me/messages/${id}/move`,
-        headers: { 'Content-Type': 'application/json' },
-        body: { destinationId: 'deleteditems' },
-      }));
-
-      let res = await fetch('https://graph.microsoft.com/v1.0/$batch', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ requests: batchRequests }),
-      }).catch(() => null);
-
-      if (!res || !res.ok) {
-        // Fallback to server proxy
-        try {
-          const proxyRes = await fetch('/api/graph/delete', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${this.accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ messageIds: slice }),
-          });
-          if (proxyRes.ok) {
-            continue;
-          }
-        } catch {
-          // continue
-        }
-
-        throw new Error(`Microsoft batch move failed (${res ? res.status : 'Network error'})`);
-      }
+    const token = await this.token();
+    try {
+      return await graphDelete(token, messageIds, permanent);
+    } catch (err) {
+      if (!isNetworkError(err)) throw err;
+      return deleteInChunks(messageIds, (chunk) =>
+        postJson<DeleteResult>('/api/graph/delete', { messageIds: chunk, permanent }, {
+          token: this.accessToken,
+          fallbackError: 'Delete failed',
+        })
+      );
     }
-
-    return { success: true, count: messageIds.length };
   }
 
   async getAccountInfo() {

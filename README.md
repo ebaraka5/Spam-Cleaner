@@ -59,10 +59,10 @@ Most email accounts accumulate tens of thousands of marketing emails, newsletter
   - Automatically identifies financial services (`alerts.chase.com`, `service.paypal.com`) and critical receipts (`receipts.apple.com`, `stripe.com`).
   - Users can toggle domain protection with one click, shielding critical senders from accidental deletion.
 - **Dual Purge Modes**:
-  - **Move to Trash (Recommended)**: Safely soft-deletes emails into the provider's Trash folder (retaining 30-day recovery).
+  - **Move to Trash (Recommended)**: Safely soft-deletes emails into the provider's Trash folder, where they stay recoverable until the provider empties it.
   - **Permanent Purge**: Completely deletes target emails, skipping the Trash folder to immediately free cloud quota.
 - **Live Scanned Previews**: Inspect raw message subjects, sender addresses, timestamps, and snippets from the latest analyzed batch.
-- **Folder Scope Selector (Gmail)**: Target specific inbox scopes:
+- **Folder Scope Selector**: Outlook can scan the Inbox or all folders; Yahoo/IMAP scans the Inbox. Gmail (and the demo) can target specific inbox scopes:
   - All Inbox Tabs (Primary + Promotions + Social + Updates)
   - Primary Inbox Only
   - Promotions Tab Only
@@ -78,22 +78,25 @@ Most email accounts accumulate tens of thousands of marketing emails, newsletter
 
 ### 1. Google Gmail
 - **Authentication**: Firebase Authentication with `GoogleAuthProvider` or direct OAuth 2.0 access token.
-- **Permissions**: `https://www.googleapis.com/auth/gmail.modify` (permits listing messages, reading metadata headers, moving to Trash, and batch deletion).
-- **Dual Routing**: Direct client-side fetch with automatic fallback to server-side Node.js proxy (`/api/gmail/scan` and `/api/gmail/delete`) to eliminate browser cross-origin CORS limitations.
+- **Permissions**: `https://mail.google.com/` (full mailbox access). This is the only Gmail scope that allows **permanent** deletion (`messages.batchDelete`); it also covers reading metadata and moving to Trash.
+- **Routing**: The browser calls the Gmail API directly, so access tokens don't pass through the server. The server proxy (`/api/gmail/scan`, `/api/gmail/delete`) is only used if the browser can't reach Google.
+- **Google verification**: `https://mail.google.com/` is a *restricted* scope. Until the OAuth app passes Google's verification (including a third-party security assessment), users see an "unverified app" warning and the app is limited to 100 users. Plan for this before a public launch.
 
 ### 2. Microsoft Outlook / 365
-- **Authentication**: Microsoft Graph API OAuth 2.0 access token.
-- **Fast 30-Second Token**: Generate an access token instantly via [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) (`Mail.ReadWrite` permission).
-- **Batch Processing**: Deletes/moves emails using Microsoft Graph's `$batch` endpoint (20 requests per call) or the backend proxy (`/api/graph/delete`).
+- **Authentication**: **Sign in with Microsoft** (MSAL, pop-up or full-page redirect; tokens renew automatically). Requires a one-time, free Azure app registration: see [docs/microsoft-sign-in-setup.md](docs/microsoft-sign-in-setup.md). A pasted Microsoft Graph access token still works as a fallback.
+- **Fallback (no Azure setup)**: paste an access token from [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) after consenting to `Mail.ReadWrite`. These expire after about an hour.
+- **Batch Processing**: Moves emails to Deleted Items (or permanently deletes them) with Graph's `$batch` endpoint, 20 per call. Each response is checked individually, throttled requests are retried, and any failures are reported instead of being counted as deleted.
 
 ### 3. Yahoo Mail
 - **Protocol**: Secure IMAP over SSL (Port 993) powered by `imapflow`.
 - **Authentication**: Yahoo Email + **16-Character App Password** (generated under Yahoo Account Security).
-- **Execution**: Handled via the Express backend server (`/api/imap/scan` and `/api/imap/delete`).
+- **Execution**: IMAP needs server-side code (browsers can't open IMAP connections). It runs either in the Express server (`server.ts`) or, on Netlify, as Netlify Functions (`netlify/functions`); both use the same code in `server-lib/imap.ts`. Paging uses UIDs, so deleting mail between batches never causes messages to be skipped. On Netlify each request stops starting new work after ~6.5 s to stay inside the function time limit, and the next batch resumes exactly where it stopped.
+- **Allowed servers**: The backend only connects to a fixed list of well-known IMAP servers on port 993 (see `src/shared/imapHosts.ts`). Arbitrary hosts are refused so the server can't be used to reach other machines.
 
 ### 4. Sample Demo Sandbox
 - **Zero Configuration**: Ready out-of-the-box.
 - **Realistic Dataset**: 2,500 simulated emails across 22 domains (marketing, newsletters, receipts, banking, and social notifications) with weighted distributions and size estimates.
+- **Private to each visitor**: The sandbox runs entirely in the browser, so one visitor's deletions never affect anyone else.
 
 ---
 
@@ -105,14 +108,16 @@ Email Cleaner
 │   ├── Vite 8 + Tailwind CSS v4
 │   ├── Lucide Icons + Canvas Confetti
 │   └── Provider Adapters (GmailAdapter, MicrosoftGraphAdapter, YahooImapAdapter, DemoAdapter)
+├── Shared (src/shared — used by both browser and server)
+│   ├── gmailApi.ts / graphApi.ts (fetch-based Gmail & Graph clients)
+│   └── aggregate.ts (domain grouping)
 └── Backend (Node.js Express Server)
-    ├── Googleapis (Gmail REST API v1)
-    ├── @microsoft/microsoft-graph-client
+    ├── Gmail & Graph fallback proxies
     └── ImapFlow (RFC 3501 IMAP Client)
 ```
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Vite.
-- **Backend**: Express 4, Node.js 20+, `googleapis`, `@microsoft/microsoft-graph-client`, `imapflow`.
+- **Backend**: Express 4, Node.js 20+, `imapflow`. Gmail and Graph are called with plain `fetch`.
 - **Authentication**: Firebase Auth (v13 client SDK) + OAuth 2.0 Bearer tokens.
 - **Dev Tooling**: `tsx` for TypeScript execution without pre-compilation; `esbuild` for bundling the production server.
 
@@ -224,6 +229,10 @@ PORT=3000
 NODE_ENV=development
 ```
 
+The server listens on `$PORT` (set automatically by Render, Railway and Fly.io) and falls back to `3000`.
+
+> **Netlify:** `netlify.toml` builds the front end and deploys the Yahoo/IMAP routes (`/api/imap/scan`, `/api/imap/delete`, `/api/health`) as Netlify Functions, with Netlify's built-in per-IP rate limiting (60 requests/minute). Everything works on Netlify, with no separate server. On a purely static host with no server or functions (e.g. GitHub Pages), Gmail, Outlook and the demo still work and the Yahoo tab explains that it isn't available.
+
 Firebase credentials are pre-configured in `firebase-applet-config.json` for client-side authentication.
 
 ---
@@ -232,8 +241,13 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 
 - **No Remote Storage of Email Bodies**: Email Cleaner never stores, caches, or databases the body content of your emails. Only metadata (sender addresses, message IDs, dates, and subject headers) is processed in-memory for grouping.
 - **Explicit Confirmation Safeguard**: No emails are deleted without explicit user review. A modal displays the total count of targeted emails, affected sender domains, and alerts if sensitive domains are selected.
-- **Reversible Trashing**: Soft-deletion moves emails into the provider's standard Trash folder where they remain recoverable for 30 days.
-- **Domain Shielding**: Financial and sensitive receipt domains (`chase.com`, `paypal.com`, `apple.com`, `stripe.com`) are auto-shielded by default.
+- **Reversible Trashing**: Soft-deletion moves emails into the provider's standard Trash folder, where they remain recoverable until the provider empties it.
+- **Domain Shielding**: `chase.com`, `paypal.com`, `receipts.apple.com` and `accounts.google.com` are shielded by default. Shielding a domain also covers its subdomains (protecting `chase.com` protects `alerts.chase.com`), and your shield list is saved in the browser between visits.
+- **Safe-sender detection**: Banks, payment providers, receipts and account-security senders are flagged as *Important*, are never included by "Select Marketing & Social", and trigger a warning in the confirmation dialog.
+- **Token handling**: The Google access token is kept in `sessionStorage` only (cleared when the tab closes) and is sent straight to Google from the browser.
+- **Rate limiting**: The API is rate limited per IP, with a stricter limit on IMAP logins.
+- **Security headers**: Pages are served with `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'` (other sites can't frame the app, preventing click-jacking of the purge buttons; same-site framing is allowed for Microsoft's silent token renewal), `nosniff` and a strict referrer policy. Note this also stops the app from being shown inside an iframe-based preview.
+- **Session expiry**: Google and Microsoft access tokens expire after about an hour. When that happens the app clears the token and asks you to reconnect.
 
 ---
 
@@ -245,7 +259,9 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 ├── index.html                       # HTML entry point with SEO metadata
 ├── metadata.json                    # App metadata and capabilities
 ├── package.json                     # Dependencies, engines, and scripts
-├── server.ts                        # Full-stack Express server (Gmail, Graph, IMAP proxies)
+├── server.ts                        # Express server (IMAP + Gmail/Graph fallback proxies)
+├── server-lib/imap.ts               # Yahoo/IMAP scan & delete, shared by server.ts and Netlify Functions
+├── netlify/functions/               # Netlify Functions: /api/imap/scan, /api/imap/delete, /api/health
 ├── src/
 │   ├── App.tsx                      # Primary application component & state machine
 │   ├── main.tsx                     # React 19 DOM mounting entry point
@@ -264,11 +280,17 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 │   │       ├── GmailAdapter.ts      # Gmail REST API v1 adapter with proxy fallback
 │   │       ├── MicrosoftGraphAdapter.ts # Microsoft Graph API adapter
 │   │       └── YahooImapAdapter.ts  # Yahoo IMAP TCP socket adapter
+│   ├── shared/
+│   │   ├── aggregate.ts             # Domain grouping, retries, concurrency helpers
+│   │   ├── gmailApi.ts              # Gmail scan/delete (browser + server)
+│   │   ├── graphApi.ts              # Microsoft Graph scan/delete (browser + server)
+│   │   └── imapHosts.ts             # Allow-listed IMAP servers
 │   ├── types/
 │   │   └── provider.ts              # TypeScript interfaces for domains, accounts, and batches
 │   └── utils/
 │       ├── confetti.ts              # Canvas confetti animations on purge completion
-│       └── domainParser.ts          # RFC 5322 header parser & domain categorizer
+│       ├── domainParser.ts          # RFC 5322 header parser & domain categorizer
+│       └── protection.ts            # Domain shield rules and persistence
 ├── tsconfig.json                    # TypeScript compiler configuration
 └── vite.config.ts                   # Vite bundler and Tailwind configuration
 ```
@@ -284,6 +306,20 @@ Firebase credentials are pre-configured in `firebase-applet-config.json` for cli
 | `npm run start` | Runs the production bundled server with `node server.js` |
 | `npm run lint` | Runs TypeScript type checking with `tsc --noEmit` |
 | `npm run clean` | Cleans previous build artifacts (`dist` and `server.js`) |
+| `npm test` | Unit tests (Node's built-in runner): Gmail/Graph logic, retries, chunking, categories, protection, demo |
+| `npm run test:e2e` | Browser tests with Playwright, run after `npm run build` (see below) |
+
+### Tests
+
+- **Unit tests** (`tests/unit`): run in about 2 seconds, with Gmail and Microsoft Graph simulated.
+- **End-to-end tests** (`tests/e2e`): Playwright drives the built app. Gmail, Microsoft Graph and Microsoft's sign-in pages are simulated in the browser; Yahoo/IMAP runs the real server code against a fake IMAP server (`tests/e2e/fixtures/imap-server.cjs`), and a Netlify-style static copy checks the no-server behaviour. They also run an automated accessibility check (axe) on every screen in light and dark mode. Nothing touches a real mailbox.
+- **CI**: `.github/workflows/ci.yml` runs type checking, the build, and both test suites on every pull request and push to `main`.
+
+```bash
+npm run build && npm test && npm run test:e2e
+```
+
+The IMAP test hook (`EMAIL_CLEANER_TEST_IMAP_SERVER`) is honoured only when `NODE_ENV=test`, so it can't be switched on in a production deployment.
 
 ---
 
