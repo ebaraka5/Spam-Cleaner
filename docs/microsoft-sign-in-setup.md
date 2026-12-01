@@ -86,6 +86,7 @@ The app explains most problems in its own words. The usual causes:
 
 | Message in the app | Fix |
 |---|---|
+| "registered as a "Web" platform" / `AADSTS70002 … must include a 'client_secret'` | The address was added under **Web** instead of **Single-page application**. Under **Authentication**, delete it from the **Web** section, then **Add a platform → Single-page application** and add it there (Step 4). No client secret is needed. |
 | "This site's address isn't registered in your Azure app" | Add the exact address it shows (ending in `/auth-redirect.html`) under **Authentication → Single-page application** (Step 4). |
 | "Microsoft doesn't recognise this app for your type of account" | **Supported account types** must be *any organizational directory and personal Microsoft accounts*. Change it under **Authentication** (or the **Manifest**: `signInAudience` = `AzureADandPersonalMicrosoftAccount`). |
 | "needs an administrator to approve this app" | The user's organization blocks user consent. An IT admin must approve the app, or the user can sign in with a personal account. |

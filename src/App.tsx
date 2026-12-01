@@ -419,7 +419,7 @@ export default function App() {
           return null;
         }
         const msg = error.message || 'Could not fetch batch';
-        showToast('Scan Failed', msg, 'error');
+        showToast(error.status === 429 ? 'Scan Paused' : 'Scan Failed', msg, error.status === 429 ? 'info' : 'error');
 
         // Do NOT destroy stored tokens or mark isConnected: false on scan failure.
         // Doing so previously caused a destructive loop where any transient error wiped the connection

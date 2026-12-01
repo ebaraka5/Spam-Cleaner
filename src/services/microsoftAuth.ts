@@ -11,7 +11,7 @@ import msConfig from '../../microsoft-auth-config.json';
  * secret. See docs/microsoft-sign-in-setup.md.
  */
 export const MICROSOFT_CLIENT_ID: string =
-  (import.meta.env.VITE_MICROSOFT_CLIENT_ID as string | undefined)?.trim() || msConfig.clientId?.trim() || '';
+  (import.meta.env?.VITE_MICROSOFT_CLIENT_ID as string | undefined)?.trim() || msConfig.clientId?.trim() || '';
 
 export const isMicrosoftSignInConfigured = () => /^[0-9a-f-]{36}$/i.test(MICROSOFT_CLIENT_ID);
 
@@ -19,7 +19,8 @@ export const isMicrosoftSignInConfigured = () => /^[0-9a-f-]{36}$/i.test(MICROSO
 const SCOPES = ['User.Read', 'Mail.ReadWrite'];
 
 /** The small page that relays Microsoft's response back to the app (must be registered in Azure). */
-export const microsoftRedirectUri = () => `${window.location.origin}/auth-redirect.html`;
+export const microsoftRedirectUri = () =>
+  `${typeof window !== 'undefined' ? window.location.origin : 'https://YOUR-SITE'}/auth-redirect.html`;
 
 let clientPromise: Promise<PublicClientApplication> | null = null;
 
@@ -146,6 +147,9 @@ export function describeMicrosoftSignInError(err: unknown): string {
   }
   if (code === 'timed_out' || code === 'monitor_window_timeout') {
     return 'The Microsoft sign-in window took too long to respond. Please try again.';
+  }
+  if (/AADSTS70002|AADSTS7000218|client_secret|client_assertion/i.test(text)) {
+    return `Your Azure app has this site's address registered as a "Web" platform, which expects a server password (client secret). In the Azure portal, under Authentication, remove the address from "Web" and add ${microsoftRedirectUri()} under "Single-page application" instead (see the setup guide).`;
   }
   if (/AADSTS50011|redirect_uri|redirect URI/i.test(text)) {
     return `This site's address isn't registered in your Azure app yet. In the Azure portal, add ${microsoftRedirectUri()} as a "Single-page application" redirect URI (see the setup guide).`;

@@ -1,5 +1,6 @@
 import type { BatchScanResult, DeleteResult } from '../types/provider.ts';
-import { aggregateMessages, fetchWithRetry, mapWithConcurrency, readApiError, ApiError, type RawMessage } from './aggregate.ts';
+import { aggregateMessages, mapWithConcurrency, readApiError, ApiError, type RawMessage } from './aggregate.ts';
+import { gmailFetch, GMAIL_UNIT_COST, isGmailRateLimited, GMAIL_RATE_LIMIT_MESSAGE } from './gmailQuota.ts';
 
 /**
  * Gmail REST calls shared by the browser adapter and the server proxy.
@@ -7,8 +8,8 @@ import { aggregateMessages, fetchWithRetry, mapWithConcurrency, readApiError, Ap
  */
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const BATCH_LIMIT = 500;
-// messages.get costs 5 quota units; Gmail allows 250 units/user/second.
-// 10 in flight stays comfortably under that, and 429s are retried with backoff.
+// Requests in flight at once. The real pacing is done by gmailQuota (Google's
+// per-user, per-minute quota); this just keeps the browser from opening too many.
 const METADATA_CONCURRENCY = 10;
 
 export const GMAIL_FULL_ACCESS_SCOPE = 'https://mail.google.com/';
@@ -21,8 +22,11 @@ export async function gmailScan(token: string, cursor: string | undefined, query
   listUrl.searchParams.set('q', query || 'in:inbox');
   if (cursor) listUrl.searchParams.set('pageToken', cursor);
 
-  const listRes = await fetchWithRetry(listUrl.toString(), { headers: auth });
-  if (!listRes.ok) throw await readApiError(listRes, `Gmail message list failed (${listRes.status})`);
+  const listRes = await gmailFetch(token, listUrl.toString(), { headers: auth }, GMAIL_UNIT_COST.list);
+  if (!listRes.ok) {
+    if (await isGmailRateLimited(listRes)) throw new ApiError(GMAIL_RATE_LIMIT_MESSAGE, 429);
+    throw await readApiError(listRes, `Gmail message list failed (${listRes.status})`);
+  }
 
   const listData = await listRes.json();
   const ids: string[] = (listData.messages || []).map((m: { id: string }) => m.id);
@@ -33,18 +37,24 @@ export async function gmailScan(token: string, cursor: string | undefined, query
   }
 
   let authError: ApiError | null = null;
+  let rateLimited = false;
   const details = await mapWithConcurrency(ids, METADATA_CONCURRENCY, async (id): Promise<RawMessage | null> => {
-    if (authError) return null;
+    if (authError || rateLimited) return null;
     const url = new URL(`${BASE}/messages/${encodeURIComponent(id)}`);
     url.searchParams.set('format', 'metadata');
     for (const h of ['From', 'Subject', 'Date']) url.searchParams.append('metadataHeaders', h);
     try {
-      const res = await fetchWithRetry(url.toString(), { headers: auth });
+      const res = await gmailFetch(token, url.toString(), { headers: auth }, GMAIL_UNIT_COST.get);
       if (res.status === 401) {
         authError = await readApiError(res, 'Gmail session expired. Please sign in again.');
         return null;
       }
-      if (!res.ok) return null;
+      if (!res.ok) {
+        // Still over Google's limit after the retries: give up on this batch (below) rather
+        // than skip messages, so the next scan starts from the same place.
+        if (await isGmailRateLimited(res)) rateLimited = true;
+        return null;
+      }
       const item = await res.json();
       const headers: Array<{ name: string; value: string }> = item.payload?.headers || [];
       const header = (name: string) => headers.find((h) => h.name?.toLowerCase() === name)?.value;
@@ -62,6 +72,7 @@ export async function gmailScan(token: string, cursor: string | undefined, query
   });
 
   if (authError) throw authError;
+  if (rateLimited) throw new ApiError(GMAIL_RATE_LIMIT_MESSAGE, 429);
 
   const messages = details.filter((m): m is RawMessage => m !== null);
   const { domains, recentPreviews } = aggregateMessages(messages);
@@ -83,22 +94,25 @@ export async function gmailDelete(token: string, messageIds: string[], permanent
   for (let i = 0; i < messageIds.length; i += CHUNK) {
     const ids = messageIds.slice(i, i + CHUNK);
     const res = permanent
-      ? await fetchWithRetry(`${BASE}/messages/batchDelete`, {
+      ? await gmailFetch(token, `${BASE}/messages/batchDelete`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ ids }),
-        })
-      : await fetchWithRetry(`${BASE}/messages/batchModify`, {
+        }, GMAIL_UNIT_COST.batchDelete)
+      : await gmailFetch(token, `${BASE}/messages/batchModify`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ ids, addLabelIds: ['TRASH'], removeLabelIds: ['INBOX'] }),
-        });
+        }, GMAIL_UNIT_COST.batchModify);
 
     if (!res.ok) {
-      const err = await readApiError(res, `Gmail ${permanent ? 'delete' : 'trash'} failed (${res.status})`);
+      const rateLimited = await isGmailRateLimited(res);
+      const err = rateLimited
+        ? new ApiError("Gmail's per-minute limit was reached part-way through. Wait a minute and run the purge again for the rest.", 429)
+        : await readApiError(res, `Gmail ${permanent ? 'delete' : 'trash'} failed (${res.status})`);
       // Expired token: nothing in this chunk was touched; let the app ask the user to reconnect.
       if (res.status === 401 && done === 0) throw err;
-      if (permanent && res.status === 403) {
+      if (permanent && res.status === 403 && !rateLimited) {
         err.message =
           'Permanent delete needs full Gmail access. Disconnect and sign in with Google again to grant it, or use Move to Trash.';
       }
