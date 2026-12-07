@@ -29,6 +29,7 @@ interface ScanProgressHeaderProps {
   totalDomainsCount: number;
   totalCleanedCount: number;
   reclaimedStorageMb: number;
+  pendingStorageMb: number;
   currentCursor: string | null;
   batchNumber: number;
   isScanning: boolean;
@@ -45,6 +46,33 @@ interface ScanProgressHeaderProps {
   recentPreviews: MessagePreview[];
 }
 
+const formatPreviewDate = (value: string) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value || 'Unknown date'
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const GMAIL_SCOPES = [
+  { value: 'in:inbox', label: 'All Inbox Tabs (Primary + Promo + Social + Updates)' },
+  { value: 'in:inbox category:primary', label: 'Primary Inbox Only (Personal & Direct)' },
+  { value: 'in:inbox category:promotions', label: 'Promotions Tab Only (Deals & Marketing)' },
+  { value: 'in:inbox category:social', label: 'Social Tab Only (LinkedIn, Twitter, etc.)' },
+  { value: 'in:inbox category:updates', label: 'Updates Tab Only (Receipts & Notifications)' },
+  { value: '-in:chats -in:trash -in:spam', label: 'All Mail (Including Archived)' },
+];
+
+/** Scopes each provider can actually honour. Inbox tabs are a Gmail concept. */
+const SCOPES_BY_PROVIDER: Record<ProviderType, Array<{ value: string; label: string }>> = {
+  google: GMAIL_SCOPES,
+  demo: GMAIL_SCOPES,
+  microsoft: [
+    { value: 'in:inbox', label: 'Inbox' },
+    { value: '-in:chats -in:trash -in:spam', label: 'All Folders (excluding Deleted Items & Junk)' },
+  ],
+  yahoo: [{ value: 'in:inbox', label: 'Inbox' }],
+};
+
 export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   provider,
   accountEmail,
@@ -53,6 +81,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   totalDomainsCount,
   totalCleanedCount,
   reclaimedStorageMb,
+  pendingStorageMb,
   currentCursor,
   batchNumber,
   isScanning,
@@ -68,6 +97,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
   onQueryFilterChange,
   recentPreviews,
 }) => {
+  const scopeOptions = SCOPES_BY_PROVIDER[provider];
   const [showPreviews, setShowPreviews] = useState(false);
 
   return (
@@ -86,9 +116,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
               {totalScanned.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">emails</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">emails</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
             <span>
               {batchNumber > 0 ? `Batch #${batchNumber} (500 increments)` : 'Ready to analyze'}
@@ -108,9 +138,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
               {totalDomainsCount.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">sources</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">sources</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
             <span>Grouped by sender domain</span>
           </div>
@@ -128,18 +158,18 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
               {totalCleanedCount.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-400">cleaned</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">cleaned</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             <span>Moved to trash or purged</span>
           </div>
         </div>
 
-        {/* Metric 4: Storage Reclaimed */}
+        {/* Metric 4: Storage freed. Trash still counts against the quota until it's emptied. */}
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Storage Reclaimed</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Storage Freed</span>
             <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400">
               <Database className="w-4 h-4" />
             </div>
@@ -148,11 +178,15 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             <span className="text-2xl font-bold text-purple-600 dark:text-purple-400">
               {reclaimedStorageMb.toFixed(1)}
             </span>
-            <span className="text-xs text-slate-400">MB</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">MB</span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-            <span>Estimated quota freed</span>
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-purple-500 shrink-0" />
+            <span>
+              {pendingStorageMb > 0.05
+                ? `+${pendingStorageMb.toFixed(1)} MB more once your Trash is emptied`
+                : 'Estimated, from permanently deleted mail'}
+            </span>
           </div>
         </div>
       </div>
@@ -240,9 +274,9 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
             {/* Auto Scan Toggle */}
             <button
               type="button"
-              disabled={isScanning && !isAutoScanning}
+              disabled={(isScanning && !isAutoScanning) || (!isAutoScanning && batchNumber > 0 && !hasMoreBatches)}
               onClick={onToggleAutoScan}
-              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl font-semibold text-xs transition border flex items-center justify-center gap-2 cursor-pointer ${
+              className={`w-full sm:w-auto px-4 py-2.5 rounded-xl font-semibold text-xs transition border flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 isAutoScanning
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400'
                   : 'bg-indigo-600/60 hover:bg-indigo-600 text-white border-indigo-500/50'
@@ -268,7 +302,8 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
                 disabled={isScanning}
                 onClick={onResetScan}
                 title="Reset analysis"
-                className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+                aria-label="Reset analysis"
+                className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <RotateCw className="w-4 h-4" />
               </button>
@@ -278,25 +313,28 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
 
         {/* Gmail Folder / Scope Selector & Live Preview Toggle */}
         <div className="pt-3 border-t border-slate-700/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto min-w-0">
             <span className="text-slate-300 font-medium flex items-center gap-1.5">
               <Filter className="w-3.5 h-3.5 text-indigo-400" />
               Scan Scope:
             </span>
-            <select
-              value={queryFilter}
-              onChange={(e) => onQueryFilterChange(e.target.value)}
-              disabled={isScanning}
-              aria-label="Gmail Scan Scope"
-              className="bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
-            >
-              <option value="in:inbox">All Inbox Tabs (Primary + Promo + Social + Updates)</option>
-              <option value="in:inbox category:primary">Primary Inbox Only (Personal & Direct)</option>
-              <option value="in:inbox category:promotions">Promotions Tab Only (Deals & Marketing)</option>
-              <option value="in:inbox category:social">Social Tab Only (LinkedIn, Twitter, etc.)</option>
-              <option value="in:inbox category:updates">Updates Tab Only (Receipts & Notifications)</option>
-              <option value="-in:chats -in:trash -in:spam">All Mail (Including Archived)</option>
-            </select>
+            {scopeOptions.length > 1 ? (
+              <select
+                value={scopeOptions.some((o) => o.value === queryFilter) ? queryFilter : 'in:inbox'}
+                onChange={(e) => onQueryFilterChange(e.target.value)}
+                disabled={isScanning}
+                aria-label="Scan scope"
+                className="w-full sm:w-auto max-w-full bg-slate-800/90 hover:bg-slate-800 text-white border border-slate-700 rounded-lg px-2.5 py-1 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer text-xs"
+              >
+                {scopeOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-white font-medium">{scopeOptions[0].label}</span>
+            )}
           </div>
 
           {recentPreviews && recentPreviews.length > 0 && (
@@ -334,7 +372,7 @@ export const ScanProgressHeader: React.FC<ScanProgressHeaderProps> = ({
                     </span>
                     <span className="text-[10px] text-slate-400 shrink-0 font-mono flex items-center gap-1">
                       <Clock className="w-2.5 h-2.5" />
-                      {new Date(preview.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      {formatPreviewDate(preview.date)}
                     </span>
                   </div>
                   <p className="text-slate-300 truncate font-medium text-[11px]">

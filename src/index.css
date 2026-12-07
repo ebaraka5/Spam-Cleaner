@@ -1,1 +1,7 @@
 @import "tailwindcss";
+
+/* Extra in-between shades used by the dark theme (not in Tailwind's default palette). */
+@theme {
+  --color-slate-750: oklch(0.317 0.04 260.03);
+  --color-slate-850: oklch(0.243 0.04 265.76);
+}
